@@ -498,6 +498,8 @@
         });
       },
       stamp: function (t) { noise(t, 0.07, 0.34, 'lowpass', 900, 0.8); tone('sine', 170, t, 0.002, 0.13, 0.24, 85); noise(t + 0.012, 0.03, 0.12, 'bandpass', 2600, 2); },
+      rise: function (t) { var o = noise(t, 0.5, 0.05, 'bandpass', 500, 2.5); o.frequency.exponentialRampToValueAtTime(1800, t + 0.5); tone('sine', 392, t + 0.05, 0.08, 0.35, 0.05, 523.25); },
+      topout: function (t) { [783.99, 987.77, 1174.66, 1567.98].forEach(function (f, k) { tone('sine', f, t + k * 0.07, 0.004, 0.5 - k * 0.06, 0.09); }); tone('triangle', 196, t, 0.01, 0.3, 0.06); },
       plonk: function (t) { tone('sine', 260, t, 0.002, 0.1, 0.22, 120); tone('triangle', 660, t, 0.002, 0.05, 0.05, 420); noise(t, 0.035, 0.18, 'bandpass', 1500, 2.5); },
       blip: function (t) { tone('sine', 880, t, 0.004, 0.09, 0.12); tone('sine', 1320, t + 0.06, 0.004, 0.1, 0.08); }
     };
@@ -1214,6 +1216,7 @@
     G.focusIdx = 0;
     for (var i = 0; i < 40; i++) { var sp = buildSpace(i); G.el.spaces.push(sp); grid.appendChild(sp); }
     grid.appendChild(buildCenter());
+    grid.appendChild(buildSkyline());
     grid.appendChild(buildRelief());
     grid.appendChild(buildDiceLayer());
     G.el.tokens = h('div', { class: 'token-layer', 'aria-hidden': 'true' });
@@ -1623,6 +1626,7 @@
       G.el.pot.hidden = !on;
       var corner = G.el.pot.closest('.cn');
       if (corner) corner.classList.toggle('has-pot', on);
+      if (G.el.relief) G.el.relief.classList.toggle('pot-on', on);
       if (on && G.el.potAmt.textContent !== amt) {
         var grew = G.el.potAmt.textContent && (st.pot || 0) > 0;
         G.el.potAmt.textContent = amt;
@@ -1716,7 +1720,103 @@
       r.appendChild(h('div', { class: 'slab', 'data-idx': String(i), style: { left: b.x.toFixed(3) + '%', top: b.y.toFixed(3) + '%', '--gc': g.color || INK, '--rot': b.rot + 'deg' } }, slab));
       G.el.slabs[i] = row;
     }
+    // the jail cell gets real bars on its two open sides; Free Parking's car and Go To Jail's light stand up
+    var pc = function (v) { return v.toFixed(3) + '%'; };
+    r.appendChild(h('div', { class: 'bars bars-w', style: { left: pc(0.32 * D), top: pc(100 - D), height: pc(0.68 * D) } }));
+    r.appendChild(h('div', { class: 'bars bars-s', style: { left: pc(0.32 * D), top: pc(100 - 0.32 * D), width: pc(0.68 * D) } }));
+    r.appendChild(standee('car', GLYPH.car, 0.5 * D, 0.5 * D, 0.62 * D));
+    r.appendChild(standee('beacon', GLYPH.beacon, 100 - 0.5 * D, 0.5 * D, 0.46 * D));
     return r;
+  }
+  function standee(cls, svg, x, y, w) {
+    return h('div', { class: 'stand st-' + cls, style: { left: x.toFixed(3) + '%', top: y.toFixed(3) + '%', '--sw': 'calc(var(--bs) * ' + (w / 100).toFixed(4) + ')' } },
+      h('div', { class: 'stand-sh' }), h('div', { class: 'stand-in', html: svg }));
+  }
+
+  // ---------------------------------------------------------------- the skyline in the middle of the board
+  // A Chicago skyline along the bottom of the centre that builds itself as the game goes on: towers rise as
+  // lots sell, houses go up and rounds pass, and their windows light up as the city fills with houses.
+  // Flat on the flat board; on the table it stands up like a pop-up book.
+  var SKY = [
+    { s: 'castle', w: 5, mh: 0.26 }, { s: 'box', w: 6, mh: 0.42 }, { s: 'crown', w: 6.5, mh: 0.56 }, { s: 'clock', w: 7, mh: 0.47 },
+    { s: 'cobs', w: 7.5, mh: 0.5 }, { s: 'spire', w: 7, mh: 0.86 }, { s: 'box', w: 5, mh: 0.35 }, { s: 'willis', w: 9, mh: 1 },
+    { s: 'slant', w: 6, mh: 0.63 }, { s: 'hancock', w: 8, mh: 0.92 }, { s: 'box', w: 5.5, mh: 0.49 }, { s: 'wave', w: 6.5, mh: 0.72 },
+    { s: 'aon', w: 6.5, mh: 0.81 }, { s: 'box', w: 5, mh: 0.31 }
+  ];
+  var SKY_ORDER = [0, 3, 6, 2, 5, 11, 1, 13, 8, 12, 4, 10, 9, 7];     // which tower goes up first (0) to last (13)
+  var SKY_SHAPES = {
+    box: { b: '0,100 0,6 100,6 100,100', wy: 12 },
+    castle: { b: '0,100 0,30 12,30 12,18 26,18 26,30 38,30 38,8 50,0 62,8 62,30 74,30 74,18 88,18 88,30 100,30 100,100', wy: 40 },
+    crown: { b: '0,100 0,26 14,26 20,12 30,18 50,0 70,18 80,12 86,26 100,26 100,100', wy: 32 },
+    clock: { b: '0,100 0,42 28,42 28,14 50,0 72,14 72,42 100,42 100,100', wy: 48, x: '<circle cx="50" cy="26" r="9" fill="#fffdf8"/>' },
+    cobs: { b: '0,100 0,12 6,4 18,0 30,4 36,12 36,100 64,100 64,12 70,4 82,0 94,4 100,12 100,100', wy: 10, cobs: true },
+    spire: { b: '0,100 0,44 14,44 14,30 28,30 28,18 42,18 47,6 50,0 53,6 58,18 72,18 72,30 86,30 86,44 100,44 100,100', wy: 24 },
+    willis: { b: '0,100 0,38 24,38 24,12 76,12 76,28 100,28 100,100', wy: 18, x: '<path d="M38 12V0M62 12V2" stroke="#0c2233" stroke-width="2.5" vector-effect="non-scaling-stroke"/>' },
+    slant: { b: '0,100 0,22 100,0 100,100', wy: 26 },
+    hancock: { b: '6,100 22,10 78,10 94,100', wy: 18, x: '<path d="M36 10V0M64 10V1" stroke="#0c2233" stroke-width="2.5" vector-effect="non-scaling-stroke"/><path d="M18 40L80 70M82 40L20 70" stroke="#41B6E6" stroke-width="1.4" opacity=".55" vector-effect="non-scaling-stroke"/>' },
+    wave: { b: '0,100 0,8 30,2 60,6 100,0 100,100', wy: 12 },
+    aon: { b: '0,100 0,4 100,4 100,100', wy: 10, x: '<path d="M0 4h100" stroke="#41B6E6" stroke-width="2" vector-effect="non-scaling-stroke"/>' }
+  };
+  function skySVG(b) {
+    var sh = SKY_SHAPES[b.s] || SKY_SHAPES.box, o = ['<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'];
+    o.push('<polygon class="body" points="' + sh.b + '"/>');
+    var cols = Math.max(2, Math.round(b.w / 2.2)), rows = Math.max(2, Math.round(b.mh * 11)), wy = sh.wy + 4;
+    var cw = 100 / (cols * 2 + 1), rh = (96 - wy) / (rows * 2 + 1), n = 0;
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var x = cw * (c * 2 + 1), y = wy + rh * (r * 2 + 1);
+        if (b.s === 'hancock' && (x < 10 + (100 - y) * 0.15 || x + cw > 90 - (100 - y) * 0.15)) continue;
+        if (sh.cobs && x > 32 && x < 64) continue;
+        n++;
+        o.push('<rect class="win" data-l="' + (((r * 7 + c * 5 + b.w * 3) % 3) + 1) + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + cw.toFixed(1) + '" height="' + rh.toFixed(1) + '"/>');
+      }
+    }
+    if (sh.x) o.push(sh.x);
+    o.push('</svg>');
+    return o.join('');
+  }
+  var CRANE = '<svg viewBox="0 0 40 30" aria-hidden="true"><path d="M8 30V3M2 6h36M8 3l8 3M30 6v9" stroke="#f7a540" stroke-width="2.2" fill="none" stroke-linecap="round"/><rect x="27" y="15" width="6" height="4" fill="#E4002B"/></svg>';
+  function buildSkyline() {
+    var sky = h('div', { class: 'skyline', 'aria-hidden': 'true', title: 'The skyline grows as lots sell, houses go up and rounds pass' });
+    var tot = SKY.reduce(function (a, b) { return a + b.w; }, 0);
+    G.el.sky = SKY.map(function (b) {
+      var el = h('div', { class: 'tower', style: { width: (b.w / tot * 100).toFixed(2) + '%', height: (b.mh * 100).toFixed(1) + '%', '--g': '0' } },
+        h('div', { class: 'tower-in', html: skySVG(b) }), h('div', { class: 'crane', html: CRANE }));
+      sky.appendChild(el);
+      return el;
+    });
+    sky.appendChild(h('div', { class: 'sky-ground' }));
+    G.el.skyline = sky;
+    return sky;
+  }
+  // how far along the game is, 0..1: lots sold, houses built and rounds played
+  function cityProgress(st) {
+    var own = DATA.OWNABLE || [], sold = 0, houses = 0;
+    own.forEach(function (i) { var pr = propOf(st, i); if (pr.owner) sold++; houses += pr.houses || 0; });
+    var p = 0.45 * (own.length ? sold / own.length : 0) + 0.35 * Math.min(1, houses / 60) + 0.2 * Math.min(1, Math.max(0, (st.round || 1) - 1) / 20);
+    if (st.phase === 'gameOver') p = Math.max(p, 1);
+    return { p: Math.min(1, p), lights: houses ? Math.min(3, 1 + Math.floor(Math.min(1, houses / 45) * 3)) : 0 };
+  }
+  function renderSkyline(st) {
+    if (!G.el.sky) return;
+    var cp = cityProgress(st), N = SKY.length, rose = false, topped = false;
+    if (st.phase === 'gameOver') cp.lights = 3;
+    G.el.sky.forEach(function (el, k) {
+      var g = Math.max(0, Math.min(1, cp.p * (N + 1) - SKY_ORDER[k]));
+      g = Math.round(g * 20) / 20;
+      var old = parseFloat(el.style.getPropertyValue('--g')) || 0;
+      if (g === old) return;
+      el.style.setProperty('--g', String(g));
+      el.classList.toggle('rising', g > 0 && g < 1);
+      if (g > old) rose = true;
+      if (g === 1 && old < 1 && G.liveRender && !reduced()) {
+        topped = true;
+        el.classList.remove('topped'); void el.offsetWidth; el.classList.add('topped');
+      }
+    });
+    G.el.skyline.setAttribute('data-lit', String(cp.lights));
+    G.el.skyline.classList.toggle('night', st.phase === 'gameOver');
+    if (G.liveRender && (rose || topped)) SFX.play(topped ? 'topout' : 'rise', 500);
   }
   var HOUSE_SVG = '<svg viewBox="0 0 16 16"><path d="M1.5 15V7L8 1.5 14.5 7v8z"/></svg>';
   var HOTEL_SVG = '<svg viewBox="0 0 30 16"><path d="M2 15V6l13-5 13 5v9z"/></svg>';
@@ -3516,6 +3616,7 @@
     guard('buys', function () { trackBuys(st, prev, fresh); });
     guard('tokens', function () { ensureTokens(st); syncTokenPositions(st); placeTokens(st); });
     guard('board', function () { renderBoard(st); });
+    guard('skyline', function () { renderSkyline(st); });
     guard('dice', function () { showDiceStatic(st.dice); });
     G.cashLag = (!fresh && prev) ? cashLagFor(st) : 0;
     renderSidebar(st, ctx);
