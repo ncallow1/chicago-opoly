@@ -1,4 +1,4 @@
-# Windy City Tycoon — module contract
+# Chicago-opoly — module contract
 
 A Chicago-themed property-trading board game with the same mechanics and rules as
 the classic game (40 spaces, colour sets, houses/hotels, transit lines, utilities,
@@ -34,6 +34,13 @@ Page sandbox: alert/confirm/prompt are blocked — build dialogs in the page. lo
 - UI: local setup and the host lobby get a "House rules" section (Free Parking jackpot toggle; Round limit: off/20/30/50; Time limit: off/30/60/90 min). In game: show the pot amount on the Free Parking corner and in the sidebar when the rule is on; show "Round 12 / 30" and/or a countdown "41:20 left" in the sidebar header when limits are set. Lobby must show the host's chosen rules to guests.
 - `CHI.UI.init` handlers: `onStartLocal({ players, rules })`, `onLobbyCmd({type:'rules', rules})` (host changes rules in lobby; included in lobby data so guests see it), `CHI.UI.showLobby({..., rules, isHost})`.
 - Net codec must carry `pot`, `round` and `options`.
+
+## LATE ADDITIONS (user decisions, 21:59)
+- **Title is now "Chicago-opoly"** (CHI.DATA.TITLE). Never hard-code a title anywhere else; never write "Monopoly".
+- **Idle auto-play (online only, 60 s):** in host (room) mode and server (Vercel) mode, when `Engine.whoMustAct(state)` is a HUMAN seat and no action has been applied for 60 s, the authority (host app / server) applies ONE action for that seat chosen by `CHI.AI.decideIdle(state, pid)` (falls back to the never-stall list), logs nothing extra beyond the engine's log, and the 60 s clock restarts after every applied action. Local mode never auto-plays. Clients get `ctx.autoPlayAt` (epoch ms or null) so the UI can show "Auto-play in 12 s" to the waiting player (and a subtle note to others) once ≤ 20 s remain.
+- `CHI.AI.decideIdle(state, pid)` (AI agent): conservative stand-in policy — never proposes trades, always rejects incoming trades, passes in auctions unless the lot completes a set for that player and is ≤ price, buys only if cash stays ≥ reserve, otherwise same as decide(); must always return a legal action when pid must act.
+- **Sound (UI agent):** synthesized WebAudio effects (dice rattle, token hop tick, cash in/out, card flip, jail door clank, build hammer, auction gavel, game-over fanfare), one mute toggle in the sidebar + menu (persist 'wct.mute' in localStorage, try/catch), AudioContext created/resumed only from a user gesture, never throws if audio is unavailable, respects reduced-motion? (no — sound is independent), volume modest.
+- Computer players: one difficulty level only.
 
 ## Ids
 - Player ids: strings `"p1".."p6"` assigned by `createGame` in seat order.

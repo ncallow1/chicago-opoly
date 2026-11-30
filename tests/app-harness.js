@@ -1,11 +1,11 @@
 'use strict';
-/* Test harness: virtual clock + isolated "browser documents" (one Node vm context per client) running the real
- * shipped js files (data, engine, ai, net, app) against the in-memory fake room, with a stub CHI.UI that
- * records calls and can play like a human (via CHI.AI.decide) through the real UI handlers. Test-only. */
+/* Test harness for js/app.js: a virtual clock + isolated "browser documents" (one Node vm context per page) running
+ * the real shipped js files (data, engine, ai, net, app) with a stub CHI.UI that records every call and can play
+ * like a human (CHI.AI.decide) through the real UI handlers. An optional fake CHI.NetHttp can be injected per page.
+ * Test-only: never shipped. */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { FakeServer, mulberry32 } = require('./net-fake-room');
 
 const ROOT = path.join(__dirname, '..');
 const srcCache = {};
@@ -13,22 +13,25 @@ function src(file) {
   if (!srcCache[file]) srcCache[file] = fs.readFileSync(path.join(ROOT, 'js', file), 'utf8');
   return srcCache[file];
 }
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
 
 /* ------------------------------------------------------------ virtual clock */
 class VirtualClock {
   constructor(start) {
     this.t = start || Date.UTC(2026, 10, 29, 18, 0, 0);
-    this.heap = [];
-    this.ids = 0;
-    this.cancelled = new Set();
-    this.errors = [];
-    this.steps = 0;
+    this.heap = []; this.ids = 0; this.cancelled = new Set(); this.errors = []; this.steps = 0;
   }
   now() { return this.t; }
   setTimeout(fn, ms, ...args) {
     const id = ++this.ids;
-    const at = this.t + Math.max(0, Math.floor(Number(ms) || 0));
-    this._push({ id, at, fn, args });
+    this._push({ id, at: this.t + Math.max(0, Math.floor(Number(ms) || 0)), fn, args });
     return id;
   }
   clearTimeout(id) { if (id != null) this.cancelled.add(id); }
@@ -94,12 +97,15 @@ class MemStorage {
   key(i) { return [...this.m.keys()][i] || null; }
   get length() { return this.m.size; }
 }
+class ThrowingStorage {
+  getItem() { throw new Error('SecurityError: storage is disabled'); }
+  setItem() { throw new Error('SecurityError: storage is disabled'); }
+  removeItem() { throw new Error('SecurityError: storage is disabled'); }
+}
 
-/* ------------------------------------------------------------ environment */
 function makeEnv(opts = {}) {
   const clock = new VirtualClock();
-  const server = new FakeServer(Object.assign({ clock, seed: opts.seed || 7 }, opts.server || {}));
-  return { clock, server, clients: [], rand: mulberry32((opts.seed || 7) * 31 + 1) };
+  return { clock, clients: [], rand: mulberry32((opts.seed || 7) * 31 + 1) };
 }
 
 function canon(v) {
@@ -110,24 +116,24 @@ function canon(v) {
 }
 
 /**
- * makeClient(env, { name, storage?, user?, autoplay?, thinkMs?, files? })
+ * makeClient(env, { name, storage?, autoplay?, thinkMs?, beforeApp?(sandbox), files?, throwingStorage? })
  * storage = { local: MemStorage, session: MemStorage } persists across reloads of the same "tab".
  */
 function makeClient(env, opts) {
-  const storage = opts.storage || { local: opts.sharedLocal || new MemStorage(), session: new MemStorage() };
-  const doc = env.server.createDocument({ user: opts.user || opts.name, tab: opts.tab, signedOut: opts.signedOut });
+  const storage = opts.storage || { local: new MemStorage(), session: new MemStorage() };
   const timers = new Set();
   const c = {
-    name: opts.name, user: opts.user || opts.name, storage, doc, env, dead: false,
+    name: opts.name, storage, env, dead: false,
     handlers: null, screen: null, menu: null, lobby: null, state: null, ctx: null, openGames: [], online: null,
     busy: false, toasts: [], renders: 0, errors: [], warnings: [], autoplay: !!opts.autoplay,
-    thinkMs: opts.thinkMs || 160, thinkTimer: null, acted: 0, onRender: null, menus: 0, lobbies: 0
+    thinkMs: opts.thinkMs || 160, thinkTimer: null, acted: 0, onRender: null, menus: 0, lobbies: 0, calls: []
   };
   const clockApi = {
     setTimeout: (fn, ms, ...a) => { const id = env.clock.setTimeout((...x) => { timers.delete(id); if (!c.dead) fn(...x); }, ms, ...a); timers.add(id); return id; },
     clearTimeout: (id) => { timers.delete(id); env.clock.clearTimeout(id); }
   };
   const rand = mulberry32(Math.floor(env.rand() * 1e9) + 1);
+  const listeners = {};
   const sandbox = {
     console: {
       log() {}, info() {}, debug() {},
@@ -138,10 +144,11 @@ function makeClient(env, opts) {
     clearTimeout: clockApi.clearTimeout,
     setInterval: (fn, ms) => env.clock.setInterval(() => { if (!c.dead) fn(); }, ms),
     clearInterval: (h) => env.clock.clearInterval(h),
-    localStorage: storage.local,
-    sessionStorage: storage.session,
-    claude: opts.noClaude ? undefined : doc.claude,
+    localStorage: opts.throwingStorage ? new ThrowingStorage() : storage.local,
+    sessionStorage: opts.throwingStorage ? new ThrowingStorage() : storage.session,
     document: { readyState: 'complete', hidden: false, addEventListener() {}, removeEventListener() {} },
+    addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener() {},
     __now: () => env.clock.now(),
     __rand: rand
   };
@@ -150,30 +157,34 @@ function makeClient(env, opts) {
   const files = opts.files || ['data.js', 'engine.js', 'ai.js', 'net.js'];
   for (const f of files) vm.runInContext(src(f), sandbox, { filename: f });
   sandbox.CHI.UI = makeUIStub(c);
-  if (opts.beforeApp) opts.beforeApp(sandbox);
+  if (opts.beforeApp) opts.beforeApp(sandbox, c);
   vm.runInContext(src('app.js'), sandbox, { filename: 'app.js' });
   c.sandbox = sandbox;
   c.CHI = sandbox.CHI;
-  c.kill = () => { c.dead = true; for (const id of timers) env.clock.clearTimeout(id); timers.clear(); doc.destroy(); };
-  c.reload = (more) => { c.kill(); return makeClient(env, Object.assign({}, opts, { storage, tab: doc.tab }, more || {})); };
+  c.fire = (type) => (listeners[type] || []).forEach((fn) => fn({ type }));
+  c.kill = () => { c.fire('pagehide'); c.dead = true; for (const id of timers) env.clock.clearTimeout(id); timers.clear(); };
+  c.reload = (more) => { c.kill(); return makeClient(env, Object.assign({}, opts, { storage }, more || {})); };
   env.clients.push(c);
   return c;
 }
 
 function makeUIStub(c) {
+  const rec = (name, args) => { c.calls.push(name); if (c.calls.length > 5000) c.calls.splice(0, 1000); void args; };
   return {
-    init(h) { c.handlers = h; },
-    showMenu(o) { c.menu = o; c.screen = 'menu'; c.menus++; },
-    setOpenGames(g) { c.openGames = g; },
-    setOnlineStatus(s) { c.online = s; },
-    showLobby(o) { c.lobby = o; c.screen = 'lobby'; c.lobbies++; },
+    init(h) { rec('init'); c.handlers = h; },
+    showMenu(o) { rec('showMenu'); c.menu = JSON.parse(JSON.stringify(o)); c.screen = 'menu'; c.menus++; },
+    setOpenGames(g) { rec('setOpenGames'); c.openGames = JSON.parse(JSON.stringify(g)); },
+    setOnlineStatus(s) { rec('setOnlineStatus'); c.online = s; },
+    showLobby(o) { rec('showLobby'); c.lobby = JSON.parse(JSON.stringify(o)); c.screen = 'lobby'; c.lobbies++; },
     render(state, ctx) {
-      c.state = state; c.ctx = ctx; c.screen = 'game'; c.renders++;
-      if (c.onRender) c.onRender(state, ctx);
+      rec('render');
+      c.state = state; c.ctx = JSON.parse(JSON.stringify(ctx)); c.screen = 'game'; c.renders++;
+      if (c.onRender) c.onRender(state, c.ctx);
       if (c.autoplay) think(c);
     },
-    toast(text, kind) { c.toasts.push({ text: String(text), kind: kind || 'info', at: c.env.clock.now() }); },
-    busy(b) { c.busy = !!b; if (!b && c.autoplay) think(c); }
+    toast(text, kind) { rec('toast'); c.toasts.push({ text: String(text), kind: kind || 'info', at: c.env.clock.now() }); },
+    busy(b) { rec('busy'); c.busy = !!b; if (!b && c.autoplay) think(c); },
+    _debug() { return { screen: c.screen }; }
   };
 }
 
@@ -184,7 +195,7 @@ function think(c) {
 }
 function humanAct(c) {
   const st = c.state, ctx = c.ctx;
-  if (!st || !ctx || c.busy || c.dead || st.phase === 'gameOver' || ctx.hostGone) return;
+  if (!st || !ctx || c.busy || c.dead || st.phase === 'gameOver' || !c.autoplay) return;
   const E = c.CHI.Engine;
   let pid = null;
   try { pid = E.whoMustAct(st); } catch (e) { return; }
@@ -196,6 +207,7 @@ function humanAct(c) {
   c.acted++;
   c.lastAct = { pid, a, seq: st.seq };
   c.handlers.onAction(pid, a);
+  think(c);
 }
 function humanFallback(c, st, pid) {
   const legal = c.CHI.Engine.legal(st, pid) || [];
@@ -206,11 +218,11 @@ function humanFallback(c, st, pid) {
   return null;
 }
 
-// The comparable part of a state: everything except fields the codec drops on purpose.
+// The comparable part of a state: everything except fields a remote view never has.
 function stripState(s) {
   const o = JSON.parse(JSON.stringify(s));
   delete o.rng; delete o.decks;
   return o;
 }
 
-module.exports = { VirtualClock, MemStorage, makeEnv, makeClient, canon, stripState, think, src, ROOT };
+module.exports = { VirtualClock, MemStorage, ThrowingStorage, makeEnv, makeClient, canon, stripState, think, src, ROOT, mulberry32 };

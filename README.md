@@ -1,4 +1,4 @@
-# Windy City Tycoon
+# Chicago-opoly
 
 A Chicago-themed property-trading board game for the PC browser. It plays by the classic rules: buy neighborhoods, complete colour sets, build houses and hotels, ride the transit lines, and bankrupt your friends. You can play at one computer (pass-and-play, with or without computer players) or online with friends on their own PCs.
 
@@ -153,24 +153,27 @@ House costs are $50 for brown and light blue, $100 for pink and orange, $150 for
 
 ## Online multiplayer
 
-The game is hosted as a Claude artifact page. Its live rooms use that platform's real-time `room` channel.
-
-**Who can join.** People need to be signed in to Claude, and the page owner has to share it with them. Visitors who come through a public link can still play local games, but they can't connect to online rooms.
+Online play runs on the public website, **chicago-opoly.vercel.app** (Vercel project `chicago-opoly`). Anyone with the link can join, and no account is needed.
 
 **How it works.**
-- The host's browser runs the game and is the single source of truth.
-- Each guest sends one action at a time and waits for the host to confirm it.
-- The host's browser also runs any computer players.
-- The game state is compressed to fit the channel's 4 KB-per-person limit.
+- The game runs on the server. The rules engine and the computer players run in Vercel functions, so nobody's browser has to stay open as host.
+- Game state lives in Upstash Redis under `wct:` keys, which expire 24 hours after the last move.
+- Browsers check for updates about every 0.6 seconds.
+- Every action is checked on the server: you can only act for your own seat, and only the host can end the game early.
 
-**Reconnects.**
-- A guest who reloads gets the same seat back.
-- If the host reloads, **Resume** reopens the same room code and everyone picks up where they left off.
-- If the host disappears, guests see a "waiting for host" screen and the game continues when the host returns.
+**Rooms.** The host creates a room and shares its 4–5 letter code. Open rooms also appear in the menu's open-games list.
+
+**Reconnects.** Your seat is tied to a secret saved in your browser. If you reload or come back later, you take the same seat again.
 
 **Spectators.** People who join after the game has started can watch.
 
+**Idle players.** If the player whose decision it is does nothing for 60 seconds, a careful computer stand-in makes that one move for them. It never trades and always declines trade offers, and the player is back in control on their next move. A countdown appears for the last 20 seconds. Local games never auto-play.
+
 **Quick chat.** Short messages appear next to each player's name.
+
+**Sound.** Dice, cash, cards, the jail door and building sounds are generated in the browser, with a mute button that is remembered between visits.
+
+The Claude page link only points people to the website.
 
 ---
 
@@ -183,8 +186,11 @@ js/data.js        board spaces, rents, cards, tokens, rule constants
 js/engine.js      pure rules engine: createGame / applyAction / legal / whoMustAct
 js/ai.js          computer players: decide(state, pid)
 js/ui.js          everything on screen: board, tokens, dice, dialogs, keyboard
-js/net.js         online rooms, state codec, lobby listing
-js/app.js         controller: local, host and guest modes, bot pacing, autosave
+js/app.js         controller: local and online (server) modes, bot pacing, autosave
+js/net-http.js    browser client for the Vercel backend (polling, rejoin)
+api/              Vercel serverless functions (health, open games, rooms)
+server/lib/       room logic, validation, Redis/in-memory store
+server/dev.js     local dev server: static site + API with an in-memory store
 tests/            Node and Playwright tests
 CONTRACT.md       interface contract between the modules
 ```
@@ -194,14 +200,17 @@ The engine is deterministic: it uses a seeded PRNG stored in the state and never
 ## Running and testing locally
 
 ```bash
-cd chi
-python3 -m http.server 8765        # open http://localhost:8765
-node tests/engine.test.js          # rule tests + thousands of simulated games
-node tests/ai.test.js              # bot-vs-bot games, AI vs random play
-node tests/net-*.test.js           # state codec size + fake-room multiplayer games
+cd chicago-opoly
+node server/dev.js --port 8790          # static site + API with an in-memory store → http://localhost:8790
+node tests/engine.test.js --quick        # rules: 82 unit tests + simulated games (full run without --quick)
+node tests/ai.test.js                    # bot-vs-bot games, AI vs random play, idle stand-in checks
+node tests/app-local.test.js             # local-mode controller
+node tests/server-api.test.js            # backend: rooms, auth, bots, idle auto-play, locking, TTLs
+NODE_PATH=/opt/npm-tools/node_modules node tests/app-browser.test.js   # Playwright + Chrome, local play
+NODE_PATH=/opt/npm-tools/node_modules node tests/app-online.test.js    # host + 2 guests through the dev server
 ```
 
-Browser tests use Playwright with Google Chrome. They simulate the online room with a fake in-browser channel, so a host and several guests can play in separate tabs.
+On Vercel the API reads `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which come from the Upstash Redis store connected to the project. Without them, online play shows as unavailable and local play still works.
 
 ## Status
 

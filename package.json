@@ -1,0 +1,16 @@
+{
+  "name": "chicago-opoly",
+  "private": true,
+  "description": "Chicago-themed property-trading board game: static site + Vercel functions for public online play",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "local": "node server/dev.js --port 8790",
+    "test:server": "node tests/server-store.test.js && node tests/server-api.test.js && node tests/server-client.test.js && node tests/server-vercel.test.js",
+    "test:server:browser": "NODE_PATH=/opt/npm-tools/node_modules node tests/server-browser.test.js"
+  },
+  "dependencies": {
+    "@upstash/redis": "^1"
+  }
+}

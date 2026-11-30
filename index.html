@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<!-- The visible game title (and document.title) comes only from CHI.DATA.TITLE; ui.js fills it in. -->
+<title>Loading…</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%2341B6E6'/%3E%3Cpolygon fill='%23E4002B' points='24,4 28,17 41.3,14 32,24 41.3,34 28,31 24,44 20,31 6.7,34 16,24 6.7,14 20,17'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app" class="app">
+  <div class="boot" role="status">
+    <svg class="boot-star" viewBox="0 0 48 48" aria-hidden="true"><polygon points="24,1 28.6,16 43.9,12.5 33.2,24 43.9,35.5 28.6,32 24,47 19.4,32 4.1,35.5 14.8,24 4.1,12.5 19.4,16"/></svg>
+    <span>Setting up the board…</span>
+  </div>
+  <noscript><p class="boot-fail card">This game needs JavaScript. Please turn it on and reload the page.</p></noscript>
+</div>
+<script src="js/data.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/net.js"></script>
+<script src="js/net-http.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

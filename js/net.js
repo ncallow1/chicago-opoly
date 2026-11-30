@@ -1,96 +1,53 @@
-/* Windy City Tycoon — js/net.js — CHI.Net
- * Online multiplayer transport over the claude.ai artifact `room` capability.
- * No game rules live here: app.js applies actions on the host; this file moves validated data.
+/* js/net.js — CHI.Net: shared online helpers (state codec + input sanitizers). No game rules live here.
  *
- * ============================== PROTOCOL (as built) ==============================
- * Capability
- *   room = await claude.use('room')  -> namespace or null (signed out / public link / not offered).
- *   window.claude may appear late: polled for ~3 s; use() may take up to 10 s. Namespace is never mutated.
- *   Only presence is used (emit is Editor-only). Peers with kind 'agent' are ignored everywhere.
- *   Everything received is validated; strings are cleaned (no control/bidi chars) and must be shown as text.
+ * Online play ships only on the public site, through CHI.NetHttp (js/net-http.js: server-authoritative over HTTP).
+ * The earlier claude.ai `room` transport is retired: CHI.Net.available() resolves false, host()/join() reject with
+ * code 'unavailable' and watchOpenGames(cb) reports [] once, so nothing here ever opens a connection.
  *
- * Discovery (the shared lobby = `room` itself)
- *   A host with an UNSTARTED game sets lobby presence  { host: { code, nm, seats, max } }
- *   and clears it ({ host: null }) when the game starts or the host leaves.
- *   watchOpenGames(cb) -> [{code, hostName, seats, max}] from lobby peers: deduped by code (newest wins),
- *   full or malformed adverts dropped, own advert excluded.
- *
- * Game room   name "chi-" + code.toLowerCase();  code = 4 chars of ABCDEFGHJKLMNPQRSTUVWXYZ23456789
- *   Every client presence:
- *     cid   client id, identifier-safe ('c' + 10 base36). Per tab (sessionStorage) so a reload keeps the seat;
- *           app.js also remembers it per code in localStorage for Resume after the tab was closed.
- *     nm tk co   name (<=14 chars, cleaned) / token id / colour '#rrggbb'
- *     role  'host' | 'guest'
- *     act   { n, a } | null   guest's latest action intent; n strictly increasing per cid (continues from the
- *           host's ak[cid] after a reload)
- *     ack   last host version (hv) this client has processed (informational)
- *     say   { n, t, at } | null   latest quick-chat line, t <= 80 chars, n strictly increasing (ms clock based)
- *     bye   1 when a guest leaves on purpose (frees its lobby seat before the game starts)
- *   Host presence adds:
- *     hv    integer version, +1 on every publish (one presence patch = atomic for receivers)
- *     tn    host clock (ms) at publish; guests use it to correct a skewed countdown (> 2 s only)
- *     lb    lobby.  before start: { started:false, max, seats:[{cid|null, nm, tk, co, bot}], rules:{freeParking,
- *                                   roundLimit, timeLimitMin} }
- *                   after start:  { started:true, max, cids:[cid|null per seat] }   (names etc. live in gs)
- *     gs    encoded game state (codec below) or null before start
- *     ak    { cid: [n, error|0] }  last processed act per guest cid
- *   Guests lock onto the first host cid they see (an impostor claiming role 'host' with another cid is ignored);
- *   among several peers presenting that cid the highest hv wins (a resumed host continues the saved hv).
- *
- * Actions
- *   Guest: one at a time. presence {act:{n,a}} -> wait until host ak[cid][0] >= n -> resolve {ok, error}.
- *   8 s without ack -> {ok:false, error:'No response from host', timeout:true} and act is cleared (a late host
- *   never applies a stale intent). Further sends queue. send() fails fast while the host is gone.
- *   Host: on every peers delivery, for each guest whose act.n > ak[cid][0], calls the app's onAct(cid, action, n);
- *   the app maps cid -> seat, sanitizes (CHI.Net.sanitizeAction), refuses endGame/rules from guests and applies
- *   with that seat's pid. ak + the new gs leave in the same patch. Bots are run by the host app.
- *
- * State codec  (encodeState / decodeState)
- *   Dropped: rng, decks. Log: newest <= 10 lines, fewer if the budget needs it (each line <= 240 chars).
- *   Player/pid references become seat indexes; colour/token become table indexes; the 28 ownable lots are one
- *   28-char string (owner 0..6 x houses 0..5 x mortgaged); auction bidders and traded lots are short strings;
- *   events use compact rows. Anything off-schema (extra engine fields, odd sub-objects) falls back to a JSON
- *   string (<= ~1000 bytes) so round trips stay exact; pot, round and options are carried.
- *   Budget: the WHOLE merged host presence <= 3600 bytes of UTF-8 JSON (platform hard limit 4096), every
- *   string <= 1000 bytes (limit 1 KiB), nesting <= 4 deep. When over budget the encoder drops, in order:
- *   oldest log lines, top-level extras, debt.resume, then events.
- * =================================================================================
+ * Still provided (used by js/app.js, available to js/net-http.js):
+ *   sanitizeAction(a)   fresh, schema-checked copy of an action that came from another browser, or null
+ *   sanitizeProfile(p)  { name <= 14 chars (cleaned), color '#rrggbb' from CHI.DATA.COLORS-ish, token id }
+ *   sanitizeRules(r)    { freeParking, roundLimit 0..500, timeLimitMin 0..1440, endsAt: null }
+ *   normalizeCode(s)    'k7-qx' -> 'K7QX' (4-5 chars of ABCDEFGHJKLMNPQRSTUVWXYZ23456789) or null
+ *   cleanName / cleanText  strip control + bidi characters, collapse whitespace, clamp code points
+ *   clientId()          per-tab random id 'c' + 10 base36 (sessionStorage), identifier-safe
+ *   encodeState(state, {maxBytes?, logLines?}) / decodeState(x)
+ *       compact JSON-able encoding of a game state. Dropped: rng, decks. Log: newest <= 10 lines (fewer when
+ *       over maxBytes, each <= 240 chars). Player/pid references become seat indexes; colour/token table indexes;
+ *       the 28 ownable lots one 28-char string; events compact rows (incl. pay.toPot / gameOver.reason).
+ *       Off-schema fields fall back to short JSON strings so round trips stay exact; pot, round and options are
+ *       carried; every string <= 1000 bytes. Over budget it drops, in order: oldest log lines, top-level extras,
+ *       debt.resume (engine-private), then events. decodeState never throws (null on malformed input) and its
+ *       result works with the UI and the Engine read-only helpers.
  */
 (function (root) {
   'use strict';
   var CHI = root.CHI = root.CHI || {};
 
   /* ------------------------------------------------------------------ constants */
-  var CODE_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   var CODE_RE = /^[A-HJ-NP-Z2-9]{4,5}$/;
-  var CODE_LEN = 4;
   var ROOM_PREFIX = 'chi-';
   var BUDGET = 3600;            // target size of the merged host presence (hard limit 4096)
   var STR_MAX = 1000;           // bytes per string (platform limit 1 KiB)
-  var ACK_TIMEOUT = 8000;
-  var JOIN_TIMEOUT = 8000;
-  var HOST_GONE_GRACE = 2000;
-  var LOST_AFTER = 20000;
   var NAME_MAX = 14;
   var SAY_MAX = 80;
-  var CHAT_KEEP = 20;
   var LOG_LINES = 10;
   var LOG_TEXT_MAX = 240;
   var MAX_SEATS = 6;
   var A91 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_`{|}~';
   var PHASES = ['preRoll', 'buy', 'auction', 'debt', 'postRoll', 'gameOver'];
   var DECKS = ['chance', 'chest'];
-  var CID_RE = /^[A-Za-z_][A-Za-z0-9_-]{3,31}$/;
+  // cids become keys of the host's `ak` map, and presence keys must be plain identifiers: letters/digits/_ only
+  var CID_RE = /^[A-Za-z_][A-Za-z0-9_]{3,31}$/;
   var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
   var TOKEN_RE = /^[A-Za-z0-9_-]{1,24}$/;
   var PID_RE = /^[A-Za-z0-9_-]{1,12}$/;
   var SAFE_KEY_RE = /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/;
   // control chars, zero-width/bidi controls, line/paragraph separators, BOM, interlinear annotation marks
-  var CTRL_RE = /[\u0000-\u001F\u007F-\u009F​‌‎‏  ‪-‮⁠-⁤⁦-⁯﻿￹-￻]/g;
+  var CTRL_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B\u200C\u200E\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]/g;
   var LONE_SURR_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
   /* ------------------------------------------------------------------ small helpers */
-  function noop() {}
   function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function isObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
   function isInt(x, lo, hi) {
@@ -169,7 +126,6 @@
     return (Math.random() * 4294967296) >>> 0;
   }
   function randomId(n) { var s = ''; while (s.length < n) s += rand32().toString(36); return s.slice(0, n); }
-  function newCode() { var s = ''; for (var i = 0; i < CODE_LEN; i++) s += CODE_ALPHA.charAt(rand32() % CODE_ALPHA.length); return s; }
   function normalizeCode(s) {
     if (typeof s !== 'string') return null;
     s = s.toUpperCase().replace(/[\s\-_.]/g, '');
@@ -177,19 +133,7 @@
     return CODE_RE.test(s) ? s : null;
   }
 
-  function errCode(e) {
-    if (!e) return 'error';
-    if (typeof e === 'string') return e;
-    return String(e.code || e.name || e.message || 'error');
-  }
   function mkErr(code, msg) { var e = new Error(msg); e.code = code; return e; }
-  function joinErr(e) {
-    var c = errCode(e);
-    if (/limit/.test(c)) return mkErr('limit_reached', 'Too many game rooms opened on this page. Reload the page and try again.');
-    if (/permit/.test(c)) return mkErr('not_permitted', 'Online rooms are not permitted for this page.');
-    if (/invalid/.test(c)) return mkErr('invalid_argument', 'That game code is not valid.');
-    return mkErr('upstream_error', 'The online service had a problem. Please try again.');
-  }
 
   /* ------------------------------------------------------------------ storage */
   function store(kind) { try { return root[kind] || null; } catch (e) { return null; } }
@@ -314,12 +258,14 @@
   }
 
   // ---- events: compact rows. Field kinds: P pid, Q pid|null, I int, B bool, D dice pair, S short string,
-  //      K deck, C creditor (pid|null|'many'), O optional `true` flag (last field only).
+  //      K deck, C creditor (pid|null|'many'),
+  //      F optional `true` flags packed into one trailing bitmask (omitted when 0; spec[2] lists the flag names),
+  //      R optional trailing short string (omitted when absent). F / R must be the last field of a row.
   var EV = {
     dice: ['d', ['pid', 'P'], ['d', 'D']],
     move: ['m', ['pid', 'P'], ['from', 'I'], ['to', 'I'], ['path', 'S']],
     card: ['c', ['pid', 'P'], ['deck', 'K'], ['id', 'S']],
-    pay: ['p', ['from', 'Q'], ['to', 'Q'], ['amount', 'I'], ['pot', 'O']],
+    pay: ['p', ['from', 'Q'], ['to', 'Q'], ['amount', 'I'], ['', 'F', ['pot', 'toPot']]],
     buy: ['y', ['pid', 'P'], ['idx', 'I'], ['price', 'I']],
     build: ['u', ['pid', 'P'], ['idx', 'I'], ['houses', 'I']],
     sell: ['s', ['pid', 'P'], ['idx', 'I'], ['houses', 'I']],
@@ -329,7 +275,7 @@
     auctionEnd: ['a', ['idx', 'I'], ['winner', 'Q'], ['price', 'I']],
     trade: ['t', ['from', 'P'], ['to', 'P'], ['result', 'S']],
     bankrupt: ['k', ['pid', 'P'], ['creditor', 'C']],
-    gameOver: ['w', ['winner', 'Q']]
+    gameOver: ['w', ['winner', 'Q'], ['reason', 'R']]
   };
   var EV_BY_CODE = {};
   Object.keys(EV).forEach(function (t) { EV_BY_CODE[EV[t][0]] = t; });
@@ -341,7 +287,8 @@
       var row = [spec[0]], keys = ['type'], ok = true, i, v;
       for (var f = 1; f < spec.length && ok; f++) {
         var name = spec[f][0], kind = spec[f][1];
-        v = ev[name]; keys.push(name);
+        v = ev[name];
+        if (kind !== 'F') keys.push(name);
         switch (kind) {
           case 'P': i = ix(v); if (i < 0) ok = false; else row.push(i); break;
           case 'Q': if (v === null) row.push(-1); else { i = ix(v); if (i < 0) ok = false; else row.push(i); } break;
@@ -351,7 +298,20 @@
           case 'S': if (typeof v === 'string' && v.length <= 40 && stripCtl(v, 40) === v) row.push(v); else ok = false; break;
           case 'K': i = DECKS.indexOf(v); if (i >= 0) row.push(i); else if (typeof v === 'string' && v.length <= 20 && stripCtl(v, 20) === v) row.push(v); else ok = false; break;
           case 'C': if (v === null) row.push(-1); else if (v === 'many') row.push(-2); else { i = ix(v); if (i < 0) ok = false; else row.push(i); } break;
-          case 'O': if (v === true) row.push(1); else if (v !== undefined || own(ev, name)) ok = false; break;
+          case 'F':
+            var bits = 0;
+            spec[f][2].forEach(function (fl, b) {
+              keys.push(fl);
+              if (ev[fl] === true) bits |= (1 << b);
+              else if (own(ev, fl) && ev[fl] !== undefined) ok = false;     // a non-`true` flag value: keep it exact via JSON
+            });
+            if (bits) row.push(bits);
+            break;
+          case 'R':
+            if (own(ev, name) && v !== undefined) {
+              if (typeof v === 'string' && v.length <= 40 && stripCtl(v, 40) === v) row.push(v); else ok = false;
+            }
+            break;
         }
       }
       if (ok && keysOnly(ev, keys)) return row;
@@ -376,7 +336,17 @@
         case 'S': v = row[c++]; if (typeof v !== 'string' || v.length > 40) return null; ev[name] = stripCtl(v, 40); break;
         case 'K': v = row[c++]; if (isInt(v, 0, DECKS.length - 1)) ev[name] = DECKS[v]; else if (typeof v === 'string' && v.length <= 20) ev[name] = stripCtl(v, 20); else return null; break;
         case 'C': v = row[c++]; if (v === -1) ev[name] = null; else if (v === -2) ev[name] = 'many'; else if (isInt(v, 0, n - 1)) ev[name] = players[v].id; else return null; break;
-        case 'O': if (c < row.length) { v = row[c++]; if (v !== 1) return null; ev[name] = true; } break;
+        case 'F':
+          if (c < row.length) {
+            v = row[c++];
+            var fl = spec[f][2];
+            if (!isInt(v, 1, (1 << fl.length) - 1)) return null;
+            fl.forEach(function (nm, b) { if (v & (1 << b)) ev[nm] = true; });
+          }
+          break;
+        case 'R':
+          if (c < row.length) { v = row[c++]; if (typeof v !== 'string' || v.length > 40) return null; ev[name] = stripCtl(v, 40); }
+          break;
       }
     }
     return ev;
@@ -691,517 +661,21 @@
     return st;
   }
 
-  /* ================================================================== ROOM ACCESS */
-  var roomPromise = null;
-  function getRoom() {
-    if (roomPromise) return roomPromise;
-    roomPromise = new Promise(function (resolve) {
-      var t0 = Date.now();
-      (function poll() {
-        var c = null;
-        try { c = root.claude; } catch (e) { c = null; }
-        if (c && typeof c.use === 'function') {
-          var settled = false;
-          var guard = setTimeout(function () { if (!settled) { settled = true; resolve(null); } }, 11000);
-          var p;
-          try { p = c.use('room'); } catch (e) { p = null; }
-          Promise.resolve(p).then(function (r) {
-            if (settled) return; settled = true; clearTimeout(guard);
-            resolve(r && (typeof r === 'object' || typeof r === 'function') && typeof r.presence === 'function' && typeof r.join === 'function' ? r : null);
-          }, function () { if (settled) return; settled = true; clearTimeout(guard); resolve(null); });
-          return;
-        }
-        if (Date.now() - t0 >= 3000) { resolve(null); return; }
-        setTimeout(poll, 100);
-      })();
-    });
-    return roomPromise;
-  }
-
-  function call(r, method, args) {
-    try { return Promise.resolve(r[method].apply(r, args || [])); } catch (e) { return Promise.reject(e); }
-  }
-  function peersOf(r) {
-    var ps = null;
-    try { ps = r.peers(); } catch (e) { ps = null; }
-    if (!ps || typeof ps.length !== 'number') return [];
-    var out = [];
-    for (var i = 0; i < ps.length; i++) { var p = ps[i]; if (p && typeof p === 'object' && p.kind !== 'agent') out.push(p); }
-    return out;
-  }
-  function onPeers(r, fn) {
-    var dead = false, off = null;
-    try {
-      off = r.onPeers(function (ch) { if (!dead) { try { fn(ch); } catch (e) { if (root.console) console.error('[net] peers handler', e); } } },
-        function (err) { if (!dead && root.console) console.warn('[net] peers stream error', errCode(err)); });
-    } catch (e) { off = null; }
-    return function () {
-      dead = true;
-      try { if (typeof off === 'function') off(); else if (off && typeof off.unsubscribe === 'function') off.unsubscribe(); } catch (e) { /* ignore */ }
-    };
-  }
-  function onConn(r, fn) {
-    var dead = false, off = null;
-    try { if (typeof r.onConnection === 'function') off = r.onConnection(function () { if (!dead) fn(); }); } catch (e) { off = null; }
-    return function () {
-      dead = true;
-      try { if (typeof off === 'function') off(); else if (off && typeof off.unsubscribe === 'function') off.unsubscribe(); } catch (e) { /* ignore */ }
-    };
-  }
-  function isConnected(r) { try { return typeof r.connected === 'function' ? r.connected() !== false : true; } catch (e) { return true; } }
-
-  /* ------------------------------------------------------------------ chat */
-  function ChatLog() { this.lines = []; this.seen = {}; }
-  ChatLog.prototype.scan = function (peers, now) {
-    var fresh = [], self = this;
-    peers.forEach(function (p) {
-      var pr = p.presence;
-      if (!isObj(pr) || !validCid(pr.cid) || !isObj(pr.say)) return;
-      var sy = pr.say;
-      if (!isNum(sy.n) || typeof sy.t !== 'string') return;
-      var key = pr.cid + ':' + sy.n;
-      if (self.seen[key]) return;
-      self.seen[key] = 1;
-      var text = cleanText(sy.t, SAY_MAX);
-      if (!text) return;
-      var at = isNum(sy.at) ? Math.min(sy.at, now) : now;
-      fresh.push({ cid: pr.cid, name: cleanName(pr.nm) || 'Player', text: text, at: at });
-    });
-    if (!fresh.length) return false;
-    fresh.sort(function (a, b) { return a.at - b.at; });
-    this.lines = this.lines.concat(fresh).slice(-CHAT_KEEP);
-    return true;
-  };
-  ChatLog.prototype.addOwn = function (cid, name, n, text, at) {
-    this.seen[cid + ':' + n] = 1;
-    this.lines = this.lines.concat([{ cid: cid, name: name, text: text, at: at }]).slice(-CHAT_KEEP);
-  };
-
-  function mergeInto(me, patch) { for (var k in patch) if (own(patch, k)) { if (patch[k] === null) delete me[k]; else me[k] = patch[k]; } }
-
-  function connTracker(r, emit) {
-    var state = isConnected(r) ? 'ok' : 'reconnecting', lostTimer = null;
-    function check() {
-      if (isConnected(r)) {
-        if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
-        if (state !== 'ok') { state = 'ok'; emit(); }
-      } else if (state === 'ok') {
-        state = 'reconnecting'; emit();
-        lostTimer = setTimeout(function () { lostTimer = null; if (!isConnected(r) && state === 'reconnecting') { state = 'lost'; emit(); } }, LOST_AFTER);
-      }
-    }
-    return { check: check, get: function () { return state; }, stop: function () { if (lostTimer) clearTimeout(lostTimer); } };
-  }
-
-  /* ================================================================== HOST SESSION */
-  function makeHost(lobby, named, code, prof, opts) {
-    var cid = validCid(opts.cid) ? opts.cid : clientId();
-    var hv = isInt(opts.hv, 0) ? opts.hv : 0;
-    var ak = {};
-    if (isObj(opts.ak)) Object.keys(opts.ak).forEach(function (k) {
-      var e = opts.ak[k];
-      if (validCid(k) && Array.isArray(e) && isInt(e[0], 0)) ak[k] = [e[0], typeof e[1] === 'string' ? cleanText(e[1], 80) : 0];
-    });
-    var me = { cid: cid, nm: prof.name, tk: prof.token, co: prof.color, role: 'host', act: null, ack: hv, say: null, hv: hv, lb: null, gs: null, ak: {} };
-    var lobbyData = null, gameState = null, advertKey = 'null', actFn = null, listeners = [];
-    var chat = new ChatLog(), guests = {}, closed = false, flushQueued = false, sayN = 0;
-    var conn = connTracker(named, function () { emit({ conn: true }); });
-
-    function emit(what) {
-      if (closed) return;
-      listeners.slice().forEach(function (fn) { try { fn(what || {}); } catch (e) { if (root.console) console.error('[net] listener', e); } });
-    }
-    function copyAk() { var o = {}; Object.keys(ak).forEach(function (k) { o[k] = [ak[k][0], ak[k][1]]; }); return o; }
-
-    function scan() {
-      if (closed) return;
-      var ps = peersOf(named), seen = {}, now = Date.now();
-      ps.forEach(function (p) {
-        if (p.isMe) return;
-        var pr = p.presence;
-        if (!isObj(pr) || pr.role !== 'guest' || !validCid(pr.cid) || pr.cid === cid) return;
-        var prev = seen[pr.cid];
-        if (prev && (prev.updatedAt || 0) > (p.updatedAt || 0)) return;
-        var act = pr.act;
-        seen[pr.cid] = {
-          cid: pr.cid, peer: p.peer, nm: cleanName(pr.nm) || 'Player',
-          tk: validToken(pr.tk) ? pr.tk : null, co: validColor(pr.co) ? pr.co : null,
-          act: (isObj(act) && isInt(act.n, 1, 1e12) && isObj(act.a) && typeof act.a.type === 'string') ? { n: act.n, a: act.a } : null,
-          bye: pr.bye === 1 || pr.bye === true, updatedAt: p.updatedAt || 0
-        };
-      });
-      var joined = Object.keys(seen).filter(function (k) { return !guests[k]; });
-      var left = Object.keys(guests).filter(function (k) { return !seen[k]; });
-      guests = seen;
-      var acked = false;
-      if (actFn) Object.keys(seen).forEach(function (gc) {
-        var gst = seen[gc];
-        if (!gst.act || gst.bye) return;
-        var last = ak[gc] ? ak[gc][0] : 0;
-        if (gst.act.n <= last) return;
-        var res = null;
-        try { res = actFn(gc, gst.act.a, gst.act.n, gst); } catch (e) { if (root.console) console.error('[net] act handler', e); res = { ok: false, error: 'The host hit an error' }; }
-        if (!res) return;
-        ak[gc] = [gst.act.n, res.ok ? 0 : (cleanText(res.error || 'Not allowed', 80) || 'Not allowed')];
-        acked = true;
-      });
-      if (acked) schedule();
-      var chatChanged = chat.scan(ps, now);
-      emit({ chat: chatChanged, joined: joined, left: left });
-    }
-
-    function schedule() {
-      if (flushQueued || closed) return;
-      flushQueued = true;
-      Promise.resolve().then(flush);
-    }
-    function flush() {
-      flushQueued = false;
-      if (closed) return;
-      hv++;
-      var patch = { hv: hv, ack: hv, tn: Date.now(), lb: lobbyData, ak: copyAk(), gs: null };
-      var probe = {}; mergeInto(probe, me); mergeInto(probe, patch); probe.gs = 0;
-      var room = BUDGET - jsonBytes(probe) + 1;
-      if (gameState) patch.gs = encodeState(gameState, { maxBytes: Math.max(600, room) });
-      send(patch, 0);
-    }
-    function send(patch, attempt) {
-      mergeInto(me, patch);
-      call(named, 'presence', [patch]).catch(function (e) {
-        if (closed) return;
-        if (attempt < 2 && gameState && /invalid/.test(errCode(e))) {
-          // rejected patches are not applied: resend everything with a much smaller state
-          var retry = {};
-          Object.keys(patch).forEach(function (k) { retry[k] = patch[k]; });
-          retry.gs = encodeState(gameState, { maxBytes: attempt ? 900 : 1800, logLines: attempt ? 0 : 3 });
-          send(retry, attempt + 1);
-        } else if (root.console) console.warn('[net] host presence rejected:', errCode(e));
-      });
-    }
-
-    function setAdvert(info) {
-      var a = (info && !closed) ? { code: code, nm: me.nm, seats: isInt(info.seats, 0, MAX_SEATS) ? info.seats : 1, max: isInt(info.max, 2, MAX_SEATS) ? info.max : MAX_SEATS } : null;
-      var key = JSON.stringify(a);
-      if (key === advertKey) return;
-      advertKey = key;
-      call(lobby, 'presence', [{ host: a }]).catch(function (e) { if (root.console) console.warn('[net] advert rejected:', errCode(e)); });
-    }
-
-    function say(text) {
-      var t = cleanText(text, SAY_MAX);
-      if (!t || closed) return Promise.resolve(false);
-      var now = Date.now(); sayN = Math.max(now, sayN + 1);
-      var sy = { n: sayN, t: t, at: now };
-      chat.addOwn(cid, me.nm, sayN, t, now);
-      mergeInto(me, { say: sy });
-      emit({ chat: true });
-      return call(named, 'presence', [{ say: sy }]).then(function () { return true; }, function () { return false; });
-    }
-
-    function leave() {
-      if (closed) return;
-      setAdvert(null);
-      closed = true;
-      offP(); offC(); conn.stop();
-      call(named, 'leave', []).catch(noop);
-    }
-
-    call(named, 'presence', [me]).catch(function (e) { if (root.console) console.warn('[net] host presence rejected:', errCode(e)); });
-    var offP = onPeers(named, scan);
-    var offC = onConn(named, conn.check);
-
-    return {
-      role: 'host', code: code, cid: cid,
-      setLobby: function (lb) { lobbyData = lb || null; schedule(); },
-      setState: function (st) { gameState = st || null; schedule(); },
-      setAdvert: setAdvert,
-      onAct: function (fn) { actFn = typeof fn === 'function' ? fn : null; Promise.resolve().then(scan); },
-      onChange: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
-      guests: function () { return Object.keys(guests).map(function (k) { return guests[k]; }); },
-      present: function (c) { return c === cid || !!(c && own(guests, c) && !guests[c].bye); },
-      chat: function () { return chat.lines.slice(); },
-      say: say,
-      ackMap: copyAk,
-      version: function () { return hv; },
-      connection: function () { return conn.get(); },
-      flush: function () { if (flushQueued) flush(); },
-      leave: leave,
-      closed: function () { return closed; }
-    };
-  }
-
-  /* ================================================================== GUEST SESSION */
-  function parseLobby(lb) {
-    if (!isObj(lb)) return null;
-    var max = isInt(lb.max, 2, MAX_SEATS) ? lb.max : MAX_SEATS;
-    if (lb.started === true) {
-      var cids = Array.isArray(lb.cids) ? lb.cids.slice(0, 8).map(function (c) { return validCid(c) ? c : null; }) : [];
-      return { started: true, max: max, cids: cids, seats: [], rules: null };
-    }
-    var seats = Array.isArray(lb.seats) ? lb.seats.slice(0, MAX_SEATS).filter(isObj).map(function (s) {
-      return { cid: validCid(s.cid) ? s.cid : null, nm: cleanName(s.nm) || 'Player', tk: validToken(s.tk) ? s.tk : TOKENS()[0].id,
-        co: validColor(s.co) ? s.co : COLORS()[0], bot: s.bot === true || s.bot === 1 };
-    }) : [];
-    var rules = sanitizeRules(lb.rules); delete rules.endsAt;
-    return { started: false, max: max, seats: seats, rules: rules, cids: seats.map(function (s) { return s.cid; }) };
-  }
-
-  function makeGuest(lobby, named, code, prof, opts) {
-    var cid = validCid(opts.cid) ? opts.cid : clientId();
-    var me = { cid: cid, nm: prof.name, tk: prof.token, co: prof.color, role: 'guest', act: null, ack: 0, say: null };
-    var listeners = [], chat = new ChatLog(), closed = false;
-    var hostCid = null, host = null, hostHere = false, gone = false, goneTimer = null;
-    var lastHv = -1, stateObj = null, present = {}, samples = [];
-    var queue = [], inflight = null, ackFloor = 0, sayN = 0, ackTimer = null;
-    var counter = sGet('sessionStorage', 'wct.n.' + cid);
-    if (!isInt(counter, 0)) counter = 0;
-    var ready = null;
-    var conn = connTracker(named, function () { emit({ conn: true }); });
-
-    function emit(what) {
-      if (closed) return;
-      listeners.slice().forEach(function (fn) { try { fn(what || {}); } catch (e) { if (root.console) console.error('[net] listener', e); } });
-    }
-    function parseHost(p) {
-      var pr = p.presence;
-      if (!isObj(pr) || pr.role !== 'host' || !validCid(pr.cid) || !isInt(pr.hv, 0)) return null;
-      var lb = parseLobby(pr.lb);
-      if (!lb) return null;
-      return { peer: p.peer, cid: pr.cid, nm: cleanName(pr.nm) || 'Host', hv: pr.hv, tn: isNum(pr.tn) ? pr.tn : null,
-        lb: lb, gs: isObj(pr.gs) ? pr.gs : null, ak: isObj(pr.ak) ? pr.ak : {}, updatedAt: p.updatedAt || 0 };
-    }
-
-    function scan() {
-      if (closed) return;
-      var ps = peersOf(named), best = null, now = Date.now(), changed = false;
-      present = {};
-      ps.forEach(function (p) {
-        var pr = p.presence;
-        if (!isObj(pr) || !validCid(pr.cid)) return;
-        if (!p.isMe && pr.bye !== 1) present[pr.cid] = true;
-        if (p.isMe || pr.role !== 'host' || (hostCid && pr.cid !== hostCid)) return;
-        var h = parseHost(p);
-        if (h && (!best || h.hv > best.hv || (h.hv === best.hv && h.updatedAt > best.updatedAt))) best = h;
-      });
-      if (best) {
-        if (!hostCid) hostCid = best.cid;
-        if (goneTimer) { clearTimeout(goneTimer); goneTimer = null; }
-        if (gone) { gone = false; changed = true; }
-        hostHere = true;
-        if (!host || host.hv !== best.hv || host.peer !== best.peer) changed = true;
-        host = best;
-        if (best.hv !== lastHv) {
-          lastHv = best.hv;
-          if (best.tn !== null) { samples.push(best.tn - now); if (samples.length > 7) samples.shift(); }
-          if (best.lb.started && best.gs) { var st = decodeState(best.gs); if (st) stateObj = st; }
-          else if (!best.lb.started) stateObj = null;
-          ackSoon();
-        }
-        var mine = own(best.ak, cid) ? best.ak[cid] : null;
-        if (Array.isArray(mine) && isInt(mine[0], 0)) {
-          ackFloor = Math.max(ackFloor, mine[0]);
-          if (inflight && mine[0] >= inflight.n) {
-            var err = (mine[0] === inflight.n && mine[1]) ? (cleanText(String(mine[1]), 120) || 'Not allowed') : null;
-            finish(err ? { ok: false, error: err } : { ok: true });
-          }
-        }
-        if (ready) { var r = ready; ready = null; r(); }
-      } else if (hostHere) {
-        hostHere = false;
-        if (!goneTimer && !gone) goneTimer = setTimeout(function () {
-          goneTimer = null;
-          if (closed || hostHere) return;
-          gone = true;
-          emit({ host: true });
-        }, HOST_GONE_GRACE);
-      }
-      var chatChanged = chat.scan(ps, now);
-      emit({ host: changed, chat: chatChanged });
-    }
-
-    function ackSoon() {
-      if (ackTimer || closed) return;
-      ackTimer = setTimeout(function () {
-        ackTimer = null;
-        if (closed || me.ack === lastHv) return;
-        mergeInto(me, { ack: lastHv });
-        call(named, 'presence', [{ ack: lastHv }]).catch(noop);
-      }, 1500);
-    }
-
-    function send(a) {
-      return new Promise(function (resolve) {
-        if (closed) { resolve({ ok: false, error: 'You left the game' }); return; }
-        queue.push({ a: a, resolve: resolve });
-        pump();
-      });
-    }
-    function pump() {
-      if (inflight || closed || !queue.length) return;
-      var item = queue.shift();
-      if (!host || gone) { item.resolve({ ok: false, error: 'The host is not connected' }); pump(); return; }
-      var n = Math.max(counter, ackFloor) + 1;
-      counter = n;
-      sSet('sessionStorage', 'wct.n.' + cid, n);
-      inflight = { n: n, item: item, timer: setTimeout(function () {
-        if (!inflight || inflight.n !== n) return;
-        mergeInto(me, { act: null });
-        call(named, 'presence', [{ act: null }]).catch(noop);
-        finish({ ok: false, error: 'No response from host', timeout: true });
-      }, ACK_TIMEOUT) };
-      var patch = { act: { n: n, a: item.a }, ack: lastHv < 0 ? 0 : lastHv };
-      mergeInto(me, patch);
-      call(named, 'presence', [patch]).catch(function (e) {
-        if (inflight && inflight.n === n) finish({ ok: false, error: 'Could not send your move (' + errCode(e) + ')' });
-      });
-      emit({ busy: true });
-    }
-    function finish(res) {
-      var f = inflight;
-      if (!f) return;
-      inflight = null;
-      clearTimeout(f.timer);
-      try { f.item.resolve(res); } catch (e) { /* ignore */ }
-      emit({ busy: true });
-      pump();
-    }
-
-    function say(text) {
-      var t = cleanText(text, SAY_MAX);
-      if (!t || closed) return Promise.resolve(false);
-      var now = Date.now(); sayN = Math.max(now, sayN + 1);
-      var sy = { n: sayN, t: t, at: now };
-      chat.addOwn(cid, me.nm, sayN, t, now);
-      mergeInto(me, { say: sy });
-      emit({ chat: true });
-      return call(named, 'presence', [{ say: sy }]).then(function () { return true; }, function () { return false; });
-    }
-
-    function leave(silent) {
-      if (closed) return;
-      closed = true;
-      offP(); offC(); conn.stop();
-      if (goneTimer) clearTimeout(goneTimer);
-      if (ackTimer) clearTimeout(ackTimer);
-      if (inflight) { clearTimeout(inflight.timer); try { inflight.item.resolve({ ok: false, error: 'You left the game' }); } catch (e) { /* ignore */ } inflight = null; }
-      queue.splice(0).forEach(function (q) { try { q.resolve({ ok: false, error: 'You left the game' }); } catch (e) { /* ignore */ } });
-      var done = false;
-      var go = function () { if (done) return; done = true; call(named, 'leave', []).catch(noop); };
-      if (silent) { go(); return; }
-      call(named, 'presence', [{ bye: 1, act: null }]).then(function () { setTimeout(go, 200); }, go);
-      setTimeout(go, 800);
-    }
-
-    call(named, 'presence', [me]).catch(function (e) { if (root.console) console.warn('[net] guest presence rejected:', errCode(e)); });
-    var offP = onPeers(named, scan);
-    var offC = onConn(named, conn.check);
-
-    var S = {
-      role: 'guest', code: code, cid: cid,
-      hostInfo: function () { return host ? { cid: host.cid, nm: host.nm, hv: host.hv, lb: host.lb } : null; },
-      hostGone: function () { return gone; },
-      state: function () { return stateObj; },
-      present: function (c) { return c === cid || !!(c && own(present, c)); },
-      clockOffset: function () {
-        if (!samples.length) return 0;
-        var s = samples.slice().sort(function (a, b) { return a - b; });
-        return s[s.length >> 1];
-      },
-      send: send,
-      busy: function () { return !!inflight || queue.length > 0; },
-      say: say,
-      chat: function () { return chat.lines.slice(); },
-      onChange: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
-      connection: function () { return conn.get(); },
-      leave: function () { leave(false); },
-      closed: function () { return closed; }
-    };
-    S._ready = function (ms) {
-      return new Promise(function (resolve, reject) {
-        if (host) { resolve(S); return; }
-        var timer = setTimeout(function () {
-          ready = null;
-          leave(true);
-          reject(mkErr('not_found', 'No game found with code ' + code + '. Check the code and that the host is online.'));
-        }, ms);
-        ready = function () { clearTimeout(timer); resolve(S); };
-      });
-    };
-    return S;
-  }
-
-  /* ================================================================== PUBLIC API */
-  function available() { return getRoom().then(function (r) { return !!r; }); }
-
-  function openGamesFrom(peers) {
-    var byCode = {};
-    peers.forEach(function (p) {
-      if (p.isMe) return;
-      var pr = p.presence, h = isObj(pr) ? pr.host : null;
-      if (!isObj(h)) return;
-      var code = normalizeCode(h.code);
-      if (!code || h.code !== code) return;
-      var max = isInt(h.max, 2, MAX_SEATS) ? h.max : MAX_SEATS;
-      var seats = isInt(h.seats, 1, MAX_SEATS) ? h.seats : 1;
-      if (seats >= max || h.started) return;
-      var prev = byCode[code];
-      if (prev && prev._at >= (p.updatedAt || 0)) return;
-      byCode[code] = { code: code, hostName: cleanName(h.nm) || 'Host', seats: seats, max: max, _at: p.updatedAt || 0 };
-    });
-    return Object.keys(byCode).map(function (k) { return byCode[k]; })
-      .sort(function (a, b) { return b._at - a._at; })
-      .map(function (g) { return { code: g.code, hostName: g.hostName, seats: g.seats, max: g.max }; });
-  }
-
+  /* ================================================================== TRANSPORT (disabled) */
+  // Online play ships only on the public site, through CHI.NetHttp (js/net-http.js, server-authoritative).
+  // The claude.ai room transport was retired: these entry points stay for the contract and are harmless.
+  function unavailableErr() { return mkErr('unavailable', 'Online play is not available on this page.'); }
+  function available() { return Promise.resolve(false); }
   function watchOpenGames(cb) {
-    var stopped = false, off = null, lastKey = null;
-    getRoom().then(function (r) {
-      if (stopped) return;
-      var emitList = function () {
-        if (stopped) return;
-        var list = r ? openGamesFrom(peersOf(r)) : [];
-        var key = JSON.stringify(list);
-        if (key === lastKey) return;
-        lastKey = key;
-        try { cb(list); } catch (e) { if (root.console) console.error('[net] openGames callback', e); }
-      };
-      if (!r) { emitList(); return; }
-      off = onPeers(r, emitList);
-      emitList();
+    var stopped = false;
+    Promise.resolve().then(function () {
+      if (stopped || typeof cb !== 'function') return;
+      try { cb([]); } catch (e) { if (root.console) console.error('[net] openGames callback', e); }
     });
-    return function () { stopped = true; if (off) off(); };
+    return function () { stopped = true; };
   }
-
-  function host(profile, code, opts) {
-    opts = opts || {};
-    var prof = sanitizeProfile(profile);
-    return getRoom().then(function (lobby) {
-      if (!lobby) throw mkErr('unavailable', 'Online play is not available on this page.');
-      var c = null;
-      if (code != null) { c = normalizeCode(code); if (!c) throw mkErr('invalid_code', 'That game code is not valid.'); }
-      if (!c) {
-        var taken = {};
-        openGamesFrom(peersOf(lobby)).forEach(function (g) { taken[g.code] = 1; });
-        for (var i = 0; i < 20; i++) { c = newCode(); if (!taken[c]) break; }
-      }
-      return call(lobby, 'join', [ROOM_PREFIX + c.toLowerCase()]).then(function (named) {
-        return makeHost(lobby, named, c, prof, opts);
-      }, function (e) { throw joinErr(e); });
-    });
-  }
-
-  function join(code, profile, opts) {
-    opts = opts || {};
-    var c = normalizeCode(code);
-    if (!c) return Promise.reject(mkErr('invalid_code', 'Game codes are 4 letters or digits, like K7QX.'));
-    var prof = sanitizeProfile(profile);
-    return getRoom().then(function (lobby) {
-      if (!lobby) throw mkErr('unavailable', 'Online play is not available on this page.');
-      return call(lobby, 'join', [ROOM_PREFIX + c.toLowerCase()]).then(function (named) {
-        return makeGuest(lobby, named, c, prof, opts)._ready(isInt(opts.timeout, 100) ? opts.timeout : JOIN_TIMEOUT);
-      }, function (e) { throw joinErr(e); });
-    });
-  }
+  function host() { return Promise.reject(unavailableErr()); }
+  function join() { return Promise.reject(unavailableErr()); }
 
   CHI.Net = {
     available: available,
@@ -1222,8 +696,8 @@
     SAY_MAX: SAY_MAX,
     MAX_SEATS: MAX_SEATS,
     // exposed for tests
-    _t: { utf8Len: utf8Len, jsonBytes: jsonBytes, BUDGET: BUDGET, STR_MAX: STR_MAX, openGamesFrom: openGamesFrom,
-      parseLobby: parseLobby, LOG_LINES: LOG_LINES, ACK_TIMEOUT: ACK_TIMEOUT }
+    _t: { utf8Len: utf8Len, jsonBytes: jsonBytes, BUDGET: BUDGET, STR_MAX: STR_MAX, LOG_LINES: LOG_LINES,
+      stripCtl: stripCtl, validCid: validCid }
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = CHI.Net;
 })(typeof window !== 'undefined' ? window : globalThis);

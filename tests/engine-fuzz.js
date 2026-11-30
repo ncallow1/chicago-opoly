@@ -200,6 +200,38 @@ function checkMoney(prev, next) {
   assert.strictEqual(next.pot - prev.pot, intoPot - outOfPot, 'pot changed without matching events');
 }
 
+// What a remote client holds: the net codec drops rng and decks, may drop debt.resume and events, and
+// keeps only the newest log lines. Every read-only helper must answer exactly as on the host's state.
+function remoteView(s) {
+  const v = JSON.parse(JSON.stringify(s));
+  delete v.rng;
+  delete v.decks;
+  if (v.debt) delete v.debt.resume;
+  v.events = [];
+  v.log = v.log.slice(-10);
+  return v;
+}
+function viewCheck(s) {
+  const v = remoteView(s);
+  assert.strictEqual(E.whoMustAct(v), E.whoMustAct(s), 'view: whoMustAct');
+  assert.strictEqual(E.currentPlayer(v).id, E.currentPlayer(s).id, 'view: currentPlayer');
+  s.players.forEach(p => {
+    assert.deepStrictEqual(E.legal(v, p.id), E.legal(s, p.id), 'view: legal(' + p.id + ')');
+    assert.deepStrictEqual(E.manageable(v, p.id), E.manageable(s, p.id), 'view: manageable(' + p.id + ')');
+    assert.strictEqual(E.netWorth(v, p.id), E.netWorth(s, p.id), 'view: netWorth');
+    assert.strictEqual(E.liquidValue(v, p.id), E.liquidValue(s, p.id), 'view: liquidValue');
+    assert.deepStrictEqual(E.propsOf(v, p.id), E.propsOf(s, p.id), 'view: propsOf');
+  });
+  D.OWNABLE.forEach(i => {
+    assert.strictEqual(E.rentFor(v, i), E.rentFor(s, i), 'view: rentFor(' + i + ')');
+    const owner = s.props[i].owner || s.players[s.turn].id;
+    ['canBuild', 'canSell', 'canMortgage', 'canUnmortgage'].forEach(fn => {
+      assert.deepStrictEqual(E[fn](v, owner, i), E[fn](s, owner, i), 'view: ' + fn + '(' + i + ')');
+    });
+  });
+  if (s.trade) assert.deepStrictEqual(E.validateTrade(v, s.trade), E.validateTrade(s, s.trade), 'view: validateTrade');
+}
+
 // ---------------------------------------------------------------- action construction
 function groupBuilt(s, idx) {
   const g = D.SPACES[idx].group;
@@ -366,7 +398,8 @@ function playGame(gameSeed, opts) {
   let str = null;
   const maxTurns = opts.maxTurns || 3000;
   const fullEvery = opts.fullCheckEvery || 25;
-  let actions = 0, turns = 0, steps = 0, endedBy = null;
+  const viewEvery = opts.viewCheckEvery || 16;
+  let actions = 0, turns = 0, steps = 0, endedBy = null, lastType = null;
   while (s.phase !== 'gameOver') {
     steps++;
     let pid, action;
@@ -374,6 +407,10 @@ function playGame(gameSeed, opts) {
       pid = R() < 0.5 ? null : E.whoMustAct(s);  // endGame is accepted from anyone
       action = { type: 'endGame' };
       endedBy = 'cap';
+    } else if (lastType === 'endTurn' && s.options.endsAt && R() < 0.004) {
+      // what app.js does when the time limit has passed after a successful endTurn
+      pid = E.currentPlayer(s).id;
+      action = { type: 'endGame', reason: 'time' };
     } else {
       const actor = E.whoMustAct(s);
       assert(actor, 'someone must act while the game is running');
@@ -393,6 +430,7 @@ function playGame(gameSeed, opts) {
         fullLegalCheck(s, actor);
         fullLegalCheck(s, pick(R, s.players).id);
       }
+      if (steps % viewEvery === 0) viewCheck(s);
       if (R() < 0.03) negativeCheck(s, pid, R);
       action = choose(s, pid, L, R);
       assert(action && L.includes(action.type), 'policy picked an unlisted action');
@@ -427,6 +465,7 @@ function playGame(gameSeed, opts) {
     if (next.turn !== s.turn) turns++;
     s = next;
     actions++;
+    lastType = action.type;
   }
   if (!endedBy) {
     const go = s.events.find(e => e.type === 'gameOver');
@@ -488,7 +527,8 @@ function runFuzzParallel(opts) {
   return Promise.all(jobs).then(mergeStats);
 }
 
-module.exports = { playGame, runFuzz, runFuzzParallel, invariants, checkMoney, jsonSafe, fullLegalCheck, mulberry };
+module.exports = { playGame, runFuzz, runFuzzParallel, invariants, checkMoney, jsonSafe, fullLegalCheck, mulberry,
+  remoteView, viewCheck, choose };
 
 const WT = require('worker_threads');
 if (!WT.isMainThread && WT.workerData && WT.workerData.fuzzWorker) {

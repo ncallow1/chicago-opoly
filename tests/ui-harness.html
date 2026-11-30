@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI harness</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div id="app"></div>
+<script src="../js/data.js"></script>
+<script src="../js/engine.js"></script>
+<script src="../js/ai.js"></script>
+<script src="../js/ui.js"></script>
+<script>
+/* UI test driver (test-only). Plays the role of app.js for a local game: 1 human (p1) + computer players,
+   every action goes through CHI.Engine.applyAction, bots use CHI.AI.decide. window.HARNESS exposes hooks
+   that tests/ui-shots.js uses to stage screens (fake lobby, online ctx, panels) and to drive clicks. */
+(function () {
+  'use strict';
+  var E = CHI.Engine, UI = CHI.UI, AI = CHI.AI;
+  var H = window.HARNESS = {
+    state: null, actions: 0, rejected: 0, rejectedLog: [], botDelay: 320, botsOn: true, extra: {}, calls: [], log: [],
+    online: 'available', openGames: [{ code: 'KQ7X', hostName: 'Maya', seats: 2, max: 6 }, { code: 'B4RD', hostName: 'Joe', seats: 6, max: 6 }]
+  };
+  var botTimer = null;
+  function humans() { return H.state ? H.state.players.filter(function (p) { return !p.isBot; }).map(function (p) { return p.id; }) : []; }
+  H.ctx = function () {
+    return Object.assign({ mode: 'local', controllable: humans(), code: null, connection: 'ok', hostGone: false, chat: [], canEndGame: true }, H.extra);
+  };
+  H.render = function () { if (H.state) UI.render(H.state, H.ctx()); };
+  H.apply = function (pid, action) {
+    var r = E.applyAction(H.state, pid, action);
+    if (!r.ok) { H.rejected++; H.rejectedLog.push(pid + ' ' + JSON.stringify(action) + ' -> ' + r.error); UI.toast(r.error, 'error'); return false; }
+    var next = r.state;
+    if (action.type === 'endTurn' && next.phase !== 'gameOver' && next.options && next.options.endsAt && Date.now() >= next.options.endsAt) {
+      var r2 = E.applyAction(next, E.currentPlayer(next).id, { type: 'endGame', reason: 'time' });
+      if (r2.ok) next = r2.state;
+    }
+    H.state = next; H.actions++;
+    H.render();
+    H.scheduleBot();
+    return true;
+  };
+  H.scheduleBot = function () {
+    if (botTimer) { clearTimeout(botTimer); botTimer = null; }
+    var st = H.state;
+    if (!st || st.phase === 'gameOver' || !H.botsOn) return;
+    var pid = E.whoMustAct(st), p = st.players.filter(function (x) { return x.id === pid; })[0];
+    if (!p || !p.isBot) return;
+    botTimer = setTimeout(function () {
+      botTimer = null;
+      var s2 = H.state; if (s2 !== st) return;
+      var a = null;
+      try { a = AI.decide(s2, pid); } catch (e) { console.warn('AI threw', e); }
+      if (!a || !H.apply(pid, a)) {
+        var L = E.legal(s2, pid), order = ['pass', 'auction', 'roll', 'endTurn', 'payDebt', 'bankrupt'];
+        if (s2.trade && s2.trade.to === pid) { H.apply(pid, { type: 'respondTrade', accept: false }); return; }
+        for (var i = 0; i < order.length; i++) if (L.indexOf(order[i]) >= 0 && H.apply(pid, { type: order[i] })) return;
+      }
+    }, H.botDelay);
+  };
+  H.start = function (players, rules, seed) {
+    rules = rules || {};
+    var r = { freeParking: !!rules.freeParking, roundLimit: rules.roundLimit | 0, timeLimitMin: rules.timeLimitMin | 0 };
+    r.endsAt = r.timeLimitMin > 0 ? Date.now() + r.timeLimitMin * 60000 : null;
+    H.state = E.createGame({ players: players, seed: seed == null ? 20261129 : seed, rules: r });
+    H.render(); H.scheduleBot();
+    return H.state;
+  };
+  H.defaultPlayers = function (n) {
+    var base = [
+      { name: 'Noah', color: '#e4002b', token: 'hotdog', isBot: false },
+      { name: 'Maya', color: '#1d6fd1', token: 'sail', isBot: true },
+      { name: 'Joe', color: '#1f9d55', token: 'train', isBot: true },
+      { name: 'Rosa', color: '#f08a24', token: 'pizza', isBot: true },
+      { name: 'Dev', color: '#8e44ad', token: 'bike', isBot: true },
+      { name: 'Ines', color: '#111111', token: 'gust', isBot: true }
+    ];
+    return base.slice(0, n || 3);
+  };
+  // Put an arbitrary (engine-valid) state on screen, e.g. a crafted mid-game position.
+  H.setState = function (st) { H.state = st; H.render(); H.scheduleBot(); };
+  H.menu = function () { UI.showMenu({ canResume: true, online: H.online, openGames: H.openGames, resume: { kind: 'local', label: 'Local game · saved 2 min ago' } }); };
+
+  UI.init({
+    onAction: function (pid, action) { H.calls.push(['onAction', pid, action]); H.apply(pid, action); },
+    onStartLocal: function (cfg) { H.calls.push(['onStartLocal', cfg]); H.start(cfg.players, cfg.rules, Date.now() >>> 0); },
+    onHostOnline: function (p) { H.calls.push(['onHostOnline', p]); },
+    onJoinOnline: function (code, p) { H.calls.push(['onJoinOnline', code, p]); },
+    onLobbyCmd: function (cmd) { H.calls.push(['onLobbyCmd', cmd]); if (H.onLobbyCmd) H.onLobbyCmd(cmd); },
+    onLeave: function () { H.calls.push(['onLeave']); H.state = null; if (botTimer) clearTimeout(botTimer); H.menu(); },
+    onResume: function () { H.calls.push(['onResume']); },
+    onSay: function (t) { H.calls.push(['onSay', t]); var c = (H.extra.chat || []).slice(); c.push({ pid: 'p1', text: t, at: Date.now() }); H.extra.chat = c; H.render(); }
+  });
+  var q = location.search;
+  if (/autostart/.test(q)) H.start(H.defaultPlayers(3), {});
+  else H.menu();
+})();
+</script>
+</body>
+</html>

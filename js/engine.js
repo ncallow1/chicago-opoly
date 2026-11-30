@@ -5,6 +5,13 @@
  * JSON.parse(JSON.stringify(state)), just faster) and applies the rules to the clone.
  * The input is never mutated. All randomness (dice, deck shuffles) comes from a mulberry32 PRNG whose
  * uint32 state lives in state.rng, so a game is fully reproducible from its seed + action list.
+ * Every action is validated defensively (they arrive from untrusted network peers): a wrong player,
+ * phase or parameter gives { ok:false, error:'<one clear sentence>' }; applyAction never throws.
+ * Node / CommonJS: require('./engine.js') returns CHI.Engine (and loads ./data.js itself if needed);
+ * no dependencies, so it runs unchanged in a server function.
+ * Remote views: states without rng/decks (the net codec drops them) work with every read-only helper,
+ * and read-only helpers never throw (malformed input -> neutral answer: [], null, 0, {ok:false}).
+ * applyAction on such a view re-seeds rng randomly and rebuilds the decks (held jail cards excluded).
  *
  * EXTRA HELPERS (read-only, in addition to the contract):
  *   CHI.Engine.ACTIONS                      -> array of every action type string
@@ -36,11 +43,21 @@
  *   - Round limit: the game ends when the turn WOULD pass into round N+1 — normally on endTurn, and
  *     also if the last seat of the round goes bankrupt; state.round then stays at N.
  *   - Winner by net worth (endGame / round limit): highest net worth, ties -> most cash, then seat order.
+ *   - useJailCard takes an optional `deck: 'chance'|'chest'` (default: the first card held).
+ *   - Whole-number params (bid amount, idx, trade cash) also accept plain digit strings ("25"); a trade's
+ *     property lists are de-duplicated and sorted. Unknown extra action fields are ignored.
+ *   - A trade whose 10% interest a side could not pay is refused already when proposed (validateTrade),
+ *     and again on accept (the contract's rule), so a pending offer is always acceptable.
+ *   - The "nearest utility" re-roll replaces state.dice but never counts as doubles.
  */
 (function (root) {
   'use strict';
   var CHI = root.CHI = root.CHI || {};
   var D = CHI.DATA;
+  if (!D && typeof module !== 'undefined' && module.exports && typeof require === 'function') {
+    // Node / CommonJS (tests, server functions): load the board data next to this file if the caller didn't.
+    try { var dataMod = require('./data.js'); D = CHI.DATA || dataMod; } catch (e) { /* reported below */ }
+  }
   if (!D) throw new Error('engine.js needs js/data.js loaded first (CHI.DATA is missing).');
 
   // ------------------------------------------------------------------ static tables
@@ -50,10 +67,11 @@
   var IS_OWNABLE = {};
   OWNABLE.forEach(function (i) { IS_OWNABLE[i] = true; });
   var DECKS = ['chance', 'chest'];
-  var CARD_BY_ID = {}, JAIL_FREE_ID = {};
+  var CARD_BY_ID = {}, CARD_DECK = {}, JAIL_FREE_ID = {};
   DECKS.forEach(function (deck) {
     CARDS[deck].forEach(function (c) {
       CARD_BY_ID[c.id] = c;
+      CARD_DECK[c.id] = deck;
       if (c.fx && c.fx.type === 'jailFree') JAIL_FREE_ID[deck] = c.id;
     });
   });
@@ -148,6 +166,8 @@
     for (var i = 0; i < s.players.length; i++) if (s.players[i] && s.players[i].id === pid) return s.players[i];
     return null;
   }
+  // A player's cash as a number (a malformed remote view could lack it).
+  function cashOf(p) { return (p && typeof p.cash === 'number' && isFinite(p.cash)) ? p.cash : 0; }
   function seatOf(s, pid) {
     for (var i = 0; i < s.players.length; i++) if (s.players[i].id === pid) return i;
     return -1;
@@ -183,8 +203,14 @@
   function setHasBuildings(s, idx) {
     if (SPACES[idx].type !== 'street') return false;
     var ms = GROUPS[SPACES[idx].group].members;
-    for (var i = 0; i < ms.length; i++) if (s.props[ms[i]].houses > 0) return true;
+    for (var i = 0; i < ms.length; i++) if (s.props[ms[i]] && s.props[ms[i]].houses > 0) return true;
     return false;
+  }
+  // Every lot of idx's colour set has a props entry (a malformed remote view may lack some).
+  function setComplete(s, idx) {
+    var ms = GROUPS[SPACES[idx].group].members;
+    for (var i = 0; i < ms.length; i++) if (!s.props[ms[i]]) return false;
+    return true;
   }
   function buildCost(idx) {
     var i = toIdx(idx);
@@ -228,7 +254,7 @@
   function netWorth(state, pid) {
     var p = findPlayer(state, pid);
     if (!p) return 0;
-    var w = p.cash;
+    var w = cashOf(p);
     propsOf(state, pid).forEach(function (i) {
       var pr = state.props[i];
       w += pr.mortgaged ? SPACES[i].price / 2 : SPACES[i].price;
@@ -239,7 +265,7 @@
   function liquidValue(state, pid) {
     var p = findPlayer(state, pid);
     if (!p) return 0;
-    var v = p.cash;
+    var v = cashOf(p);
     propsOf(state, pid).forEach(function (i) {
       var pr = state.props[i];
       v += (pr.houses || 0) * buildCost(i) / 2;
@@ -249,9 +275,9 @@
   }
   function whoMustAct(s) {
     if (!s || !Array.isArray(s.players) || s.phase === 'gameOver') return null;
-    if (s.trade) return s.trade.to;
-    if (s.phase === 'auction' && s.auction) return s.auction.bidders[s.auction.cur] || null;
-    if (s.phase === 'debt' && s.debt) return s.debt.pid;
+    if (s.trade) return s.trade.to || null;
+    if (s.phase === 'auction' && s.auction) return (Array.isArray(s.auction.bidders) && s.auction.bidders[s.auction.cur]) || null;
+    if (s.phase === 'debt' && s.debt) return s.debt.pid || null;
     var c = curPlayer(s);
     return c ? c.id : null;
   }
@@ -352,13 +378,14 @@
         if (setHasBuildings(s, idx)) return 'Sell the buildings in ' + GROUPS[SPACES[idx].group].name + ' before trading ' + SPACES[idx].name + '.';
       }
     }
-    if (g.cash > from.cash) return from.name + ' has only ' + money(from.cash) + ' to offer.';
-    if (t.cash > to.cash) return to.name + ' has only ' + money(to.cash) + '.';
-    if (g.jailCards > from.jailCards.length) return from.name + " doesn't have " + plural(g.jailCards, 'Get Out of Jail Free card') + '.';
-    if (t.jailCards > to.jailCards.length) return to.name + " doesn't have " + plural(t.jailCards, 'Get Out of Jail Free card') + '.';
+    var fc = cashOf(from), tc = cashOf(to);
+    if (g.cash > fc) return from.name + ' has only ' + money(fc) + ' to offer.';
+    if (t.cash > tc) return to.name + ' has only ' + money(tc) + '.';
+    if (g.jailCards > (from.jailCards || []).length) return from.name + " doesn't have " + plural(g.jailCards, 'Get Out of Jail Free card') + '.';
+    if (t.jailCards > (to.jailCards || []).length) return to.name + " doesn't have " + plural(t.jailCards, 'Get Out of Jail Free card') + '.';
     var fees = feesFor(s, o);
-    if (from.cash - g.cash + t.cash < fees.from) return from.name + " couldn't afford the " + money(fees.from) + ' interest due on the mortgaged property received.';
-    if (to.cash - t.cash + g.cash < fees.to) return to.name + " couldn't afford the " + money(fees.to) + ' interest due on the mortgaged property received.';
+    if (fc - g.cash + t.cash < fees.from) return from.name + " couldn't afford the " + money(fees.from) + ' interest due on the mortgaged property received.';
+    if (tc - t.cash + g.cash < fees.to) return to.name + " couldn't afford the " + money(fees.to) + ' interest due on the mortgaged property received.';
     return null;
   }
   function validateTrade(state, offer) {
@@ -418,6 +445,7 @@
     if (idx === null) return 'Choose a street, transit line or utility on the board.';
     var pr = s.props[idx];
     if (!pr || pr.owner !== pid) return "You don't own " + SPACES[idx].name + '.';
+    if (!setComplete(s, idx)) return 'The game state is invalid.';
     return idx;
   }
 
@@ -432,7 +460,7 @@
     var e = notCurrent(s, pid); if (e) return e;
     if (s.phase !== 'buy' || !s.pending) return 'There is nothing to buy right now.';
     var sp = SPACES[s.pending.idx], p = findPlayer(s, pid);
-    if (p.cash < sp.price) return sp.name + ' costs ' + money(sp.price) + ' but you have only ' + money(p.cash) + '. Raise cash or send it to auction.';
+    if (cashOf(p) < sp.price) return sp.name + ' costs ' + money(sp.price) + ' but you have only ' + money(cashOf(p)) + '. Raise cash or send it to auction.';
     return {};
   };
   V.auction = function (s, pid) {
@@ -448,7 +476,7 @@
     if (amt === null) return 'Bids must be a whole number of dollars.';
     if (amt <= A.high) return 'Your bid must be more than ' + money(A.high) + '.';
     var p = findPlayer(s, pid);
-    if (amt > p.cash) return "You can't bid more than the " + money(p.cash) + ' you have.';
+    if (amt > cashOf(p)) return "You can't bid more than the " + money(cashOf(p)) + ' you have.';
     return { amount: amt };
   };
   V.pass = function (s, pid) {
@@ -468,7 +496,7 @@
     var p = findPlayer(s, pid);
     if (!p.inJail) return "You're not in jail.";
     if (s.phase !== 'preRoll') return 'You can only pay your way out of jail before rolling.';
-    if (p.cash < JAIL_FINE) return 'The jail fine is ' + money(JAIL_FINE) + ' but you have only ' + money(p.cash) + '.';
+    if (cashOf(p) < JAIL_FINE) return 'The jail fine is ' + money(JAIL_FINE) + ' but you have only ' + money(cashOf(p)) + '.';
     return {};
   };
   V.useJailCard = function (s, pid, a) {
@@ -496,7 +524,7 @@
     if (pr.houses === 4) {
       if (s.bank.hotels < 1) return 'The bank has no hotels left.';
     } else if (s.bank.houses < 1) return 'The bank has no houses left.';
-    if (p.cash < g.houseCost) return 'Building on ' + sp.name + ' costs ' + money(g.houseCost) + ' but you have only ' + money(p.cash) + '.';
+    if (cashOf(p) < g.houseCost) return 'Building on ' + sp.name + ' costs ' + money(g.houseCost) + ' but you have only ' + money(cashOf(p)) + '.';
     return { idx: idx };
   };
   V.sell = function (s, pid, a) {
@@ -522,7 +550,7 @@
     if (isErr(idx)) return idx;
     var sp = SPACES[idx], p = findPlayer(s, pid), cost = unmortgageCost(idx);
     if (!s.props[idx].mortgaged) return sp.name + ' is not mortgaged.';
-    if (p.cash < cost) return 'Paying off ' + sp.name + ' costs ' + money(cost) + ' but you have only ' + money(p.cash) + '.';
+    if (cashOf(p) < cost) return 'Paying off ' + sp.name + ' costs ' + money(cost) + ' but you have only ' + money(cashOf(p)) + '.';
     return { idx: idx };
   };
   V.proposeTrade = function (s, pid, a) {
@@ -559,7 +587,7 @@
       return 'Only ' + (d ? d.name : 'the debtor') + ' can settle this debt.';
     }
     var p = findPlayer(s, pid);
-    if (p.cash < s.debt.amount) return 'You owe ' + money(s.debt.amount) + ' but have only ' + money(p.cash) + ' — sell buildings or mortgage properties first.';
+    if (!(cashOf(p) >= s.debt.amount)) return 'You owe ' + money(s.debt.amount) + ' but have only ' + money(cashOf(p)) + ' — sell buildings or mortgage properties first.';
     return {};
   };
   V.bankrupt = function (s, pid) {
@@ -727,19 +755,37 @@
     p.jailTurns = 0;
     ev(S, { type: 'jail', pid: p.id, in: false });
   }
+  // A deck is usable when its order holds every card of that deck exactly once, except a Get Out of Jail
+  // Free card a player is holding. Anything else (no decks in a remote view, a damaged save) is rebuilt.
+  function deckOk(d, deck, held) {
+    if (!d || typeof d !== 'object' || !Array.isArray(d.order)) return false;
+    if (d.order.length !== CARDS[deck].length - (held ? 1 : 0)) return false;
+    var seen = {};
+    for (var k = 0; k < d.order.length; k++) {
+      var id = d.order[k];
+      if (typeof id !== 'string' || CARD_DECK[id] !== deck || seen[id] === true || (held && id === JAIL_FREE_ID[deck])) return false;
+      seen[id] = true;
+    }
+    return true;
+  }
   function ensureDecks(S) {
-    if (!S.decks || typeof S.decks !== 'object') S.decks = {};
+    if (!S.decks || typeof S.decks !== 'object' || Array.isArray(S.decks)) S.decks = {};
     DECKS.forEach(function (deck) {
       var d = S.decks[deck];
-      if (d && Array.isArray(d.order)) { if (typeof d.i !== 'number') d.i = 0; return; }
       var held = S.players.some(function (p) { return (p.jailCards || []).indexOf(deck) >= 0; });
+      if (deckOk(d, deck, held)) {
+        if (typeof d.i !== 'number' || !(d.i >= 0) || Math.floor(d.i) !== d.i) d.i = 0;
+        if (d.i > d.order.length) d.i = d.order.length;
+        return;
+      }
       var order = CARDS[deck].map(function (c) { return c.id; })
         .filter(function (id) { return !(held && id === JAIL_FREE_ID[deck]); });
       S.decks[deck] = { order: shuffle(S, order), i: 0 };
     });
   }
+  // (Decks are valid here: ensureFields() checked them before the action started. Never re-check
+  // mid-action — a Get Out of Jail Free card may be on its way between a player and its deck.)
   function returnJailCard(S, deck) {
-    ensureDecks(S);
     S.decks[deck].order.push(JAIL_FREE_ID[deck]);
   }
   function toPostRoll(S) {
@@ -855,7 +901,6 @@
     return charge(S, { from: p.id, to: owner.id, amount: rent, reason: 'rent for ' + sp.name, text: text });
   }
   function drawCard(S, p, deck) {
-    ensureDecks(S);
     var d = S.decks[deck];
     if (d.i >= d.order.length) {
       shuffle(S, d.order);
@@ -1201,6 +1246,15 @@
     if (typeof S.round !== 'number' || !isFinite(S.round)) S.round = 1;
     if (typeof S.rng !== 'number' || !isFinite(S.rng)) S.rng = randomSeed();
     if (typeof S.doublesCount !== 'number') S.doublesCount = 0;
+    S.players.forEach(function (p) {
+      p.jailCards = (Array.isArray(p.jailCards) ? p.jailCards : []).filter(function (d) { return d === 'chance' || d === 'chest'; });
+      p.cash = cashOf(p);
+    });
+    OWNABLE.forEach(function (i) {
+      if (!S.props[i] || typeof S.props[i] !== 'object') S.props[i] = { owner: null, houses: 0, mortgaged: false };
+    });
+    // Rebuild missing decks BEFORE anything moves a jail card (a remote view has no decks).
+    ensureDecks(S);
   }
 
   function applyAction(state, pid, action) {
@@ -1275,31 +1329,43 @@
   }
 
   // ------------------------------------------------------------------ export
+  // Read-only helpers never throw: on a malformed state (e.g. a damaged remote view) they return a
+  // neutral answer instead. (They only read players/props/bank/phase/turn/auction/debt/trade/dice —
+  // never rng or decks — so remote views without those work exactly like the host's full state.)
+  function safe(fn, fallback) {
+    return function () {
+      try { return fn.apply(null, arguments); } catch (e) { return fallback(); }
+    };
+  }
+  function invalid() { return { ok: false, reason: 'The game state is invalid.' }; }
+  function zero() { return 0; }
+  function none() { return null; }
+  function emptyList() { return []; }
   CHI.Engine = {
     createGame: createGame,
     applyAction: applyAction,
-    legal: legal,
-    whoMustAct: whoMustAct,
-    currentPlayer: function (state) { return curPlayer(state); },
-    player: function (state, pid) { return findPlayer(state, pid); },
-    rentFor: rentFor,
-    ownsGroup: ownsGroup,
-    canBuild: canFn('build'),
-    canSell: canFn('sell'),
-    canMortgage: canFn('mortgage'),
-    canUnmortgage: canFn('unmortgage'),
+    legal: safe(legal, emptyList),
+    whoMustAct: safe(whoMustAct, none),
+    currentPlayer: safe(function (state) { return curPlayer(state); }, none),
+    player: safe(function (state, pid) { return findPlayer(state, pid); }, none),
+    rentFor: safe(rentFor, zero),
+    ownsGroup: safe(ownsGroup, function () { return false; }),
+    canBuild: safe(canFn('build'), invalid),
+    canSell: safe(canFn('sell'), invalid),
+    canMortgage: safe(canFn('mortgage'), invalid),
+    canUnmortgage: safe(canFn('unmortgage'), invalid),
     buildCost: buildCost,
     mortgageValue: mortgageValue,
     unmortgageCost: unmortgageCost,
-    netWorth: netWorth,
-    liquidValue: liquidValue,
-    propsOf: propsOf,
-    validateTrade: validateTrade,
+    netWorth: safe(netWorth, zero),
+    liquidValue: safe(liquidValue, zero),
+    propsOf: safe(propsOf, emptyList),
+    validateTrade: safe(validateTrade, invalid),
     // EXTRA HELPERS (see header)
     ACTIONS: ACTIONS.slice(),
-    manageable: manageable,
-    tradeFees: tradeFees,
-    sellPreview: sellPreview,
+    manageable: safe(manageable, function () { return { build: [], sell: [], mortgage: [], unmortgage: [] }; }),
+    tradeFees: safe(tradeFees, function () { return { from: 0, to: 0 }; }),
+    sellPreview: safe(sellPreview, invalid),
     groupOf: groupOf
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = CHI.Engine;

@@ -26,7 +26,11 @@ function canon(v) {
 function strip(s, logN) {
   const o = JSON.parse(JSON.stringify(s));
   delete o.rng; delete o.decks;
-  o.log = (o.log || []).slice(-logN);
+  // the codec keeps the newest logN lines and clips each to 240 code points (documented in js/net.js)
+  o.log = (o.log || []).slice(-logN).map((l) => {
+    const cps = Array.from(String(l.text));
+    return cps.length > 240 ? Object.assign({}, l, { text: cps.slice(0, 239).join('') + '\u2026' }) : l;
+  });
   return o;
 }
 function bytes(v) { return Buffer.byteLength(JSON.stringify(v), 'utf8'); }
@@ -250,7 +254,7 @@ test('sanitizeRules / sanitizeProfile / normalizeCode / cleanName', () => {
   assert.deepStrictEqual(Net.sanitizeRules({ freeParking: 'yes', roundLimit: -1, timeLimitMin: 1e9 }),
     { freeParking: false, roundLimit: 0, timeLimitMin: 0, endsAt: null });
   assert.deepStrictEqual(Net.sanitizeRules(null), { freeParking: false, roundLimit: 0, timeLimitMin: 0, endsAt: null });
-  const p = Net.sanitizeProfile({ name: '  <b>Noah</b>‮\u0000 the   Great and Powerful ', color: 'red', token: 'nope' });
+  const p = Net.sanitizeProfile({ name: '  <b>Noah</b>\u202E\u0000 the   Great and Powerful ', color: 'red', token: 'nope' });
   assert.strictEqual(p.name, '<b>Noah</b> th');
   assert.strictEqual(p.color, D.COLORS[0]);
   assert.strictEqual(p.token, D.TOKENS[0].id);
@@ -264,23 +268,31 @@ test('sanitizeRules / sanitizeProfile / normalizeCode / cleanName', () => {
   assert.strictEqual(Net.cleanName('\u{1F32D}'.repeat(20)).length, 28);   // 14 code points (surrogate pairs)
 });
 
-test('openGamesFrom: dedupe by code (newest), drop full/started/malformed/own', () => {
-  const peer = (n, host, updatedAt, extra) => Object.assign({ peer: 'x' + n, isMe: false, kind: 'viewer', presence: { host }, updatedAt }, extra || {});
-  const list = T.openGamesFrom([
-    peer(1, { code: 'K7QX', nm: 'Old', seats: 2, max: 6 }, 10),
-    peer(2, { code: 'K7QX', nm: 'New', seats: 3, max: 6 }, 20),
-    peer(3, { code: 'FULL', nm: 'Full', seats: 6, max: 6 }, 30),
-    peer(4, { code: 'k7qx', nm: 'lower', seats: 2, max: 6 }, 40),
-    peer(5, { code: 'O0O0', nm: 'Bad', seats: 2, max: 6 }, 50),
-    peer(6, { code: 'MINE', nm: 'Me', seats: 2, max: 6 }, 60, { isMe: true }),
-    peer(7, { code: 'STRT', nm: 'S', seats: 2, max: 6, started: true }, 70),
-    peer(8, null, 80),
-    peer(9, { code: 'ZZ22', nm: '‮evil\u0000name that is far too long', seats: 1, max: 4 }, 90)
-  ]);
-  assert.deepStrictEqual(list, [
-    { code: 'ZZ22', hostName: 'evil name that', seats: 1, max: 4 },
-    { code: 'K7QX', hostName: 'New', seats: 3, max: 6 }
-  ]);
+test('engine extras pay.toPot / gameOver.reason use compact rows and round-trip', () => {
+  const s = worstCase();
+  s.events = [
+    { type: 'pay', from: 'p1', to: null, amount: 200, toPot: true },
+    { type: 'pay', from: null, to: 'p2', amount: 350, pot: true },
+    { type: 'pay', from: 'p1', to: 'p2', amount: 26 },
+    { type: 'gameOver', winner: 'p3', reason: 'time' },
+    { type: 'gameOver', winner: null }
+  ];
+  const enc = Net.encodeState(s);
+  assert.ok(enc.ev.every((row) => row[0] !== 'x'), 'no JSON fallback rows: ' + JSON.stringify(enc.ev));
+  assert.deepStrictEqual(enc.ev[0], ['p', 0, -1, 200, 2]);
+  assert.deepStrictEqual(enc.ev[2], ['p', 0, 1, 26]);
+  assert.strictEqual(canon(Net.decodeState(enc)), canon(strip(s, 10)));
+  s.events = [{ type: 'pay', from: 'p1', to: null, amount: 5, toPot: 'yes' }, { type: 'gameOver', winner: 'p1', reason: 7 }];
+  const enc2 = Net.encodeState(s);
+  assert.ok(enc2.ev.every((row) => row[0] === 'x'), 'odd values fall back to exact JSON');
+  assert.strictEqual(canon(Net.decodeState(enc2)), canon(strip(s, 10)));
+});
+
+test('client ids are identifier-safe', () => {
+  assert.ok(T.validCid('cq1w2e3r4t5'));
+  assert.ok(!T.validCid('a-b-c-d'), 'no dashes (cids are used as object keys)');
+  assert.ok(!T.validCid('1abc'));
+  assert.ok(/^c[a-z0-9]{10}$/.test(Net.clientId()));
 });
 
 if (HAVE_ENGINE && HAVE_AI) {
@@ -328,5 +340,16 @@ if (HAVE_ENGINE && HAVE_AI) {
   });
 } else console.log('  (skipping engine round-trip test: engine.js/ai.js not present yet)');
 
-console.log(passed + ' passed, ' + failed + ' failed');
-process.exitCode = failed ? 1 : 0;
+// the retired room transport must be inert: never connects, never throws
+(async () => {
+  try {
+    assert.strictEqual(await Net.available(), false);
+    await assert.rejects(Net.host({ name: 'x' }), (e) => e.code === 'unavailable');
+    await assert.rejects(Net.join('K7QX', { name: 'x' }), (e) => e.code === 'unavailable');
+    const got = await new Promise((resolve) => { Net.watchOpenGames(resolve); });
+    assert.deepStrictEqual(got, []);
+    passed++; console.log('  ok  disabled transport: available() false, host/join reject, no open games');
+  } catch (e) { failed++; console.log('  FAIL disabled transport\n       ' + (e && e.stack || e)); }
+  console.log(passed + ' passed, ' + failed + ' failed');
+  process.exitCode = failed ? 1 : 0;
+})();

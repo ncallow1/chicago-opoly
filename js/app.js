@@ -1,36 +1,93 @@
-/* Windy City Tycoon — js/app.js — controller.
- * Wires CHI.UI to CHI.Engine / CHI.AI (local + host) and CHI.Net (online). Boots on DOMContentLoaded.
+/* js/app.js — the controller. Wires CHI.UI to CHI.Engine / CHI.AI for local play and to CHI.NetHttp (js/net-http.js,
+ * the public site's server-authoritative online play). Boots on DOMContentLoaded in a browser; under Node (no
+ * document) call CHI.App.boot() yourself. The game title comes from CHI.DATA.TITLE only (never hard-coded here).
  *
- * Modes
- *   local  hot-seat humans + computer players on one screen; autosaves to localStorage 'wct.local.v1'.
- *   host   authoritative copy of the game; applies its own, the guests' (via CHI.Net) and the bots' actions;
- *          saves {code, cid, seats, rules, state, ak, hv} to 'wct.host.v1' after every change so a reload can
- *          Resume the same room code.
- *   guest  renders the host's decoded state; sends one action at a time; 'wct.guest.v1' remembers code + cid.
- * Bots: one timer at a time, ~700 ms (local) / ~650 ms (host), 250 ms once only bots are left. If CHI.AI
- *   returns nothing usable a fallback (decline trade, pass, raise cash, auction, roll, end turn, bankrupt) keeps
- *   the game moving. House rules: time limit checked after every successful endTurn (local + host).
+ * ============================== SESSION ADAPTERS ==============================
+ * The controller keeps exactly ONE active adapter (A.ad). An adapter turns one way of playing into what the
+ * controller needs; the controller owns the screens, the UI handlers, computer players (local), the time-limit
+ * check (local) and render de-duplication. Adapters in this file:
+ *   'local'   localAdapter(state)            hot-seat humans + computer players on this screen; autosave 'wct.local.v1'
+ *   'server'  serverAdapter(ServerSession)   online via CHI.NetHttp; the server is the authority (rules, bots, idle
+ *                                            auto-play); this page renders its views and sends intents
+ * Members (required unless marked optional):
+ *   kind             'local' | 'server'   -> ctx.mode
+ *   authoritative    true when THIS page applies actions with CHI.Engine (local). Only then does the controller
+ *                    run computer players and the time-limit check.
+ *   state()          the game state to render, or null while in a lobby
+ *   lobby()          the CHI.UI.showLobby view while in a lobby, else null
+ *   controllable()   pids this screen may act for
+ *   info()           { code, connection: 'ok'|'reconnecting'|'lost', hostGone, canEndGame, autoPlayAt, connected }
+ *                    autoPlayAt = this page's clock (epoch ms) when the authority will auto-play the seat it waits
+ *                    on, or null (local mode never auto-plays)
+ *   chat()           [{ pid|null, name, text, at }] newest last, at most 20
+ *   act(pid, a)      a user action from CHI.UI.onAction; the adapter checks the seat and reports errors (toast)
+ *   lobbyCmd(cmd)    CHI.UI.onLobbyCmd: {type:'addBot'} | {type:'removeSeat', seat} | {type:'rules', rules} | {type:'start'}
+ *   say(text)        CHI.UI.onSay
+ *   leave(explicit)  tear down; idempotent. explicit = the user pressed Leave (else: page/adapter teardown)
+ *   commit(pid, a)   authoritative only: apply with the engine -> {ok, error}; used by act() and the bot loop
+ *   botsActive()     authoritative only: true while computer players may run
+ *   init()           optional: called once right after the adapter became active
+ *   leaseCode        optional: room code to keep a tab lease for (one live tab per online seat)
+ * Adapters call back into the controller only through `core`:
+ *   core.refresh(force)       something visible changed: re-render the lobby or the game (de-duplicated)
+ *   core.committed()          the authoritative state changed: schedule bots + render
+ *   core.apply(st, pid, a)    engine apply incl. the time-limit house rule -> {ok, state} | {ok:false, error}
+ *   core.toast(text, kind), core.busy(bool), core.alive(ad) (false once the adapter was replaced),
+ *   core.ended(ad, message)   the online game is gone (closed by the host): back to the menu with a toast
+ * Adding a mode = one factory + one branch in openOnline(); nothing else changes.
+ *
+ * ONLINE (CHI.NetHttp, js/net-http.js — server teammate). Online play is offered only when CHI.NetHttp exists and
+ * CHI.NetHttp.available() resolves true (bounded by a 12 s timeout); otherwise the menu shows online as unavailable.
+ * (CHI.Net's retired room transport is never used.) Expected API:
+ *   CHI.NetHttp.available() -> Promise<bool>
+ *   CHI.NetHttp.watchOpenGames(cb([{code, hostName, seats, max}])) -> unsubscribe            (optional)
+ *   CHI.NetHttp.host(profile) -> Promise<ServerSession>          create a room; this client is its host
+ *   CHI.NetHttp.join(code, profile, resume?) -> Promise<ServerSession>
+ *        resume = what session.resumeInfo() returned earlier (reclaims the same seat after a reload), or undefined
+ *   ServerSession:
+ *     code                       room code ('K7QX')
+ *     view() -> the latest server view (server/lib/rooms.js buildView) or null:
+ *        { code, seq, now (server clock ms), started, closed, max,
+ *          you: { cid, seat, pid, isHost, spectator, kicked },
+ *          seats: [{ seat, pid, name, token, color, bot, host, you, left, connected }],
+ *          canStart, rules: { freeParking, roundLimit, timeLimitMin, endsAt }, state (no rng/decks) | null,
+ *          chat: [{ n, pid, seat, name, text, at }], autoPlayAt: server-clock ms | null }
+ *     onChange(fn(ev?))          fn after every new view; ev may be { waiting: true } while a send is slow
+ *     send(action) -> Promise<{ok, error?}>      one game intent (the app shows CHI.UI.busy until it resolves)
+ *     lobbyCmd(cmd) -> Promise<{ok, error?}>     host only; the server enforces who may do what
+ *     say(text) -> Promise                       quick chat (<= 80 chars)
+ *     connection() -> 'ok' | 'reconnecting' | 'lost'                                               (optional)
+ *     clockOffset() -> server clock minus this page's clock, ms (optional; else estimated from view.now)
+ *     resumeInfo() -> JSON-able data to save for Resume, e.g. {code, cid, secret}                  (optional)
+ *     leave() -> Promise         the user left on purpose (the server then plays the seat)
+ *     close()                    stop polling without leaving (page teardown)                     (optional)
+ * endGame is sent as an action by the host (canEndGame = view.you.isHost). Saved under 'wct.server.v1'.
+ *
+ * Local computer players: one timer at a time, ~700 ms per move, 250 ms once only bots are left. If CHI.AI returns
+ * nothing usable a never-stall fallback list keeps the game moving. Local mode never auto-plays a human seat.
+ * House rules: the time limit is checked after every successful endTurn (endsAt is set by the app at start).
  */
 (function (root) {
   'use strict';
   var CHI = root.CHI = root.CHI || {};
 
-  var LOCAL_KEY = 'wct.local.v1', HOST_KEY = 'wct.host.v1', GUEST_KEY = 'wct.guest.v1';
+  var LOCAL_KEY = 'wct.local.v1', SERVER_KEY = 'wct.server.v1';
+  var LEASE_PREFIX = 'wct.lease.', TAB_KEY = 'wct.tab';
   var MAX_SEATS = 6;
-  var HOST_SAVE_TTL = 3 * 24 * 3600e3, GUEST_SAVE_TTL = 24 * 3600e3;
+  var SERVER_SAVE_TTL = 24 * 3600e3;
+  var LEASE_MS = 15000, BEAT_MS = 5000, CHAT_KEEP = 20;
   var BOT_NAMES = ['Halsted', 'Ashland', 'Kedzie', 'Pulaski', 'Damen', 'Racine', 'Wacker', 'Clark'];
-  var delays = { local: 700, host: 650, fast: 250 };
+  var timing = { local: 700, fast: 250, stuckRetry: 1500, onlineCheck: 12000 };
 
   var A = {
-    booted: false, screen: 'none', mode: null, gen: 0,
-    state: null, sess: null, code: null, profile: null,
-    seats: [], rules: null, started: false, kicked: {}, myPid: null, guestLb: null, lastDecoded: null,
-    hostGone: false, connection: 'ok', online: 'checking', openGames: [], connecting: false,
-    botTimer: null, botTurnKey: null, botTurnActs: 0, pendingSends: 0,
-    renderKey: null, lobbyKey: null, saveQueued: false, menuResumeKey: null
+    booted: false, screen: 'none', ad: null, gen: 0,
+    online: 'checking', transport: null, onlineReady: null, openGames: [], unwatch: null, connecting: false,
+    botTimer: null, botKey: null, botActs: 0, botStuck: 0, beatTimer: null,
+    renderKey: null, lobbyKey: null
   };
 
   /* ------------------------------------------------------------------ utilities */
+  function noop() {}
   function logErr(msg, e) { if (root.console) console.error('[app] ' + msg, e); }
   function ui(method) {
     var U = CHI.UI, args = Array.prototype.slice.call(arguments, 1);
@@ -38,20 +95,24 @@
     try { return U[method].apply(U, args); } catch (e) { logErr('UI.' + method + ' failed', e); return undefined; }
   }
   function toast(text, kind) { ui('toast', String(text), kind || 'info'); }
-  function lsGet(k) { try { var s = root.localStorage; var v = s && s.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
-  function lsSet(k, v) { try { var s = root.localStorage; if (!s) return false; s.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
-  function lsDel(k) { try { var s = root.localStorage; if (s) s.removeItem(k); } catch (e) { /* ignore */ } }
+  function store(kind) { try { return root[kind] || null; } catch (e) { return null; } }
+  function sGet(kind, k) { try { var s = store(kind); var v = s && s.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+  function sSet(kind, k, v) { try { var s = store(kind); if (!s) return false; s.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function lsGet(k) { return sGet('localStorage', k); }
+  function lsSet(k, v) { return sSet('localStorage', k, v); }
+  function lsDel(k) { try { var s = store('localStorage'); if (s) s.removeItem(k); } catch (e) { /* ignore */ } }
   function isObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function Eng() { return CHI.Engine; }
-  function NetM() { return CHI.Net; }
   function who(st) { try { return Eng().whoMustAct(st); } catch (e) { return null; } }
   function playerOf(st, pid) {
     var ps = (st && st.players) || [];
     for (var i = 0; i < ps.length; i++) if (ps[i] && ps[i].id === pid) return ps[i];
     return null;
   }
+  function currentPid(st) { try { var p = Eng().currentPlayer(st); return p ? p.id : null; } catch (e) { return null; } }
   function legalOf(st, pid) { try { return Eng().legal(st, pid) || []; } catch (e) { return []; } }
-  function seed() {
+  function rand32() {
     try {
       var c = root.crypto;
       if (c && c.getRandomValues) { var a = new Uint32Array(1); c.getRandomValues(a); return a[0] >>> 0; }
@@ -61,194 +122,200 @@
   function pageHidden() { try { return typeof document !== 'undefined' && document.hidden === true; } catch (e) { return false; } }
   function errMsg(e) { return (e && e.message) ? e.message : String(e || 'Something went wrong'); }
   function defaultRules() { return { freeParking: false, roundLimit: 0, timeLimitMin: 0 }; }
-  function publicRules(r) { r = r || defaultRules(); return { freeParking: !!r.freeParking, roundLimit: r.roundLimit | 0, timeLimitMin: r.timeLimitMin | 0 }; }
+  function publicRules(r) { r = isObj(r) ? r : defaultRules(); return { freeParking: !!r.freeParking, roundLimit: r.roundLimit | 0, timeLimitMin: r.timeLimitMin | 0 }; }
   function cleanRules(r) {
-    var N = NetM();
-    var x = N ? N.sanitizeRules(r) : { freeParking: !!(r && r.freeParking), roundLimit: 0, timeLimitMin: 0 };
-    return publicRules(x);
+    var N = CHI.Net;
+    if (N && typeof N.sanitizeRules === 'function') return publicRules(N.sanitizeRules(r));
+    r = isObj(r) ? r : {};
+    var rl = parseInt(r.roundLimit, 10), tl = parseInt(r.timeLimitMin, 10);
+    return { freeParking: r.freeParking === true, roundLimit: rl > 0 && rl <= 500 ? rl : 0, timeLimitMin: tl > 0 && tl <= 1440 ? tl : 0 };
   }
-  function gameRules(r) {    // what Engine.createGame receives; the APP sets endsAt
+  function gameRules(r) {    // what Engine.createGame receives; the APP sets endsAt (the engine stays pure)
     var x = publicRules(cleanRules(r));
     x.endsAt = x.timeLimitMin > 0 ? Date.now() + x.timeLimitMin * 60000 : null;
     return x;
   }
   function validState(st) { return isObj(st) && Array.isArray(st.players) && st.players.length >= 2 && isObj(st.props) && typeof st.phase === 'string'; }
   function profileOf(p) {
-    var N = NetM();
-    if (N) return N.sanitizeProfile(p);
+    var N = CHI.Net;
+    if (N && typeof N.sanitizeProfile === 'function') return N.sanitizeProfile(p);
     p = isObj(p) ? p : {};
     return { name: String(p.name || 'Player').slice(0, 14), color: p.color || '#e4002b', token: p.token || 'hotdog' };
   }
+  function sanitize(a) {
+    var N = CHI.Net;
+    if (N && typeof N.sanitizeAction === 'function') return N.sanitizeAction(a);
+    return (isObj(a) && typeof a.type === 'string') ? JSON.parse(JSON.stringify(a)) : null;
+  }
+  function normalizeCode(c) {
+    var N = CHI.Net;
+    if (N && typeof N.normalizeCode === 'function') return N.normalizeCode(String(c == null ? '' : c));
+    c = String(c == null ? '' : c).toUpperCase().replace(/[\s\-_.]/g, '');
+    return /^[A-HJ-NP-Z2-9]{4,5}$/.test(c) ? c : null;
+  }
+  function withTimeout(p, ms, dflt) {
+    return new Promise(function (resolve) {
+      var done = false, timer = setTimeout(function () { if (!done) { done = true; resolve(dflt); } }, ms);
+      Promise.resolve(p).then(function (v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+        function () { if (!done) { done = true; clearTimeout(timer); resolve(dflt); } });
+    });
+  }
+  var TAB = null;
+  function tabId() {        // per browser tab (sessionStorage survives a reload); cached for when storage throws
+    if (TAB) return TAB;
+    var t = sGet('sessionStorage', TAB_KEY);
+    if (typeof t !== 'string' || !/^t[a-z0-9]{6,16}$/.test(t)) { t = 't' + rand32().toString(36) + rand32().toString(36).slice(0, 4); sSet('sessionStorage', TAB_KEY, t); }
+    TAB = t;
+    return t;
+  }
 
-  /* ------------------------------------------------------------------ teardown / menu */
+  /* ------------------------------------------------------------------ tab leases (one live tab per online seat) */
+  function leaseHeldElsewhere(code) {
+    var l = code ? lsGet(LEASE_PREFIX + code) : null;
+    return !!(isObj(l) && l.tab !== tabId() && typeof l.beat === 'number' && Date.now() - l.beat < LEASE_MS);
+  }
+  function beat() {
+    if (A.beatTimer) { clearTimeout(A.beatTimer); A.beatTimer = null; }
+    var ad = A.ad;
+    if (!ad || !ad.leaseCode) return;
+    lsSet(LEASE_PREFIX + ad.leaseCode, { tab: tabId(), beat: Date.now() });
+    A.beatTimer = setTimeout(beat, BEAT_MS);
+  }
+  function dropLease(code) {
+    var l = code ? lsGet(LEASE_PREFIX + code) : null;
+    if (isObj(l) && l.tab === tabId()) lsDel(LEASE_PREFIX + code);
+  }
+
+  /* ------------------------------------------------------------------ core (what adapters may call) */
+  var core = {
+    refresh: function (force) { refresh(force); },
+    committed: function () { scheduleBots(); refresh(); },
+    apply: engineApply,
+    toast: toast,
+    busy: function (b) { ui('busy', !!b); },
+    alive: function (ad) { return !!ad && A.ad === ad; },
+    ended: function (ad, message) {
+      if (!core.alive(ad)) return;
+      deactivate(false);
+      if (message) toast(message, 'info');
+      showMenu();
+    }
+  };
+
+  // Engine apply + the time-limit house rule (checked after every successful endTurn).
+  function engineApply(st, pid, action) {
+    var E = Eng(), res = null;
+    if (!st) return { ok: false, error: 'No game in progress' };
+    if (!E) return { ok: false, error: 'The game engine failed to load' };
+    if (!isObj(action) || typeof action.type !== 'string') return { ok: false, error: 'That action was not understood' };
+    try { res = E.applyAction(st, pid, action); } catch (e) { logErr('engine threw on ' + action.type, e); res = { ok: false, error: 'The rules engine hit an error' }; }
+    if (!res || !res.ok || !res.state) return { ok: false, error: (res && res.error) || 'That move is not allowed right now' };
+    var next = res.state;
+    if (action.type === 'endTurn' && next.phase !== 'gameOver' && next.options && typeof next.options.endsAt === 'number' &&
+        Date.now() >= next.options.endsAt) {
+      var r2 = null;
+      try { r2 = E.applyAction(next, currentPid(next) || pid, { type: 'endGame', reason: 'time' }); } catch (e) { logErr('endGame(time) threw', e); }
+      if (r2 && r2.ok && r2.state) {
+        // keep the endTurn's events in front of the gameOver event so the UI still sees both
+        if (Array.isArray(next.events) && Array.isArray(r2.state.events)) r2.state.events = next.events.concat(r2.state.events);
+        next = r2.state;
+      }
+    }
+    return { ok: true, state: next };
+  }
+
+  /* ------------------------------------------------------------------ activation / teardown */
   function clearBot() { if (A.botTimer) { clearTimeout(A.botTimer); A.botTimer = null; } }
-  function teardown() {
+  function deactivate(explicit) {
+    var ad = A.ad;
     clearBot();
-    A.gen++;
-    if (A.sess) { try { A.sess.leave(); } catch (e) { /* ignore */ } }
-    A.sess = null; A.mode = null; A.state = null; A.code = null; A.profile = null;
-    A.seats = []; A.rules = defaultRules(); A.started = false; A.kicked = {}; A.myPid = null; A.guestLb = null; A.lastDecoded = null;
-    A.hostGone = false; A.connection = 'ok'; A.botTurnKey = null; A.botTurnActs = 0;
+    if (A.beatTimer) { clearTimeout(A.beatTimer); A.beatTimer = null; }
+    A.ad = null; A.botKey = null; A.botActs = 0; A.botStuck = 0;
     A.renderKey = null; A.lobbyKey = null;
-    if (A.pendingSends) { A.pendingSends = 0; }
+    if (ad) {
+      try { ad.leave(!!explicit); } catch (e) { logErr('leave failed', e); }
+      if (ad.leaseCode) dropLease(ad.leaseCode);
+    }
     ui('busy', false);
   }
-
-  function loadSave(kind) {
-    var now = Date.now(), s;
-    if (kind === 'local') { s = lsGet(LOCAL_KEY); return (s && validState(s.state) && s.state.phase !== 'gameOver') ? s : null; }
-    if (kind === 'host') {
-      s = lsGet(HOST_KEY);
-      return (s && typeof s.code === 'string' && typeof s.cid === 'string' && Array.isArray(s.seats) && s.seats.length >= 1 &&
-        (!s.started || validState(s.state)) && now - (s.savedAt || 0) < HOST_SAVE_TTL) ? s : null;
-    }
-    s = lsGet(GUEST_KEY);
-    return (s && typeof s.code === 'string' && typeof s.cid === 'string' && now - (s.savedAt || 0) < GUEST_SAVE_TTL) ? s : null;
+  function activate(ad) {
+    deactivate(false);
+    A.gen++;
+    A.ad = ad;
+    if (ad.leaseCode) beat();
+    if (typeof ad.init === 'function') { try { ad.init(); } catch (e) { logErr('adapter init failed', e); } }
+    if (ad.authoritative) core.committed(); else refresh(true);
   }
-  function resumeInfo() {
-    var list = [], l = loadSave('local'), h = loadSave('host'), g = loadSave('guest');
-    if (l) list.push({ kind: 'local', at: l.savedAt || 0, code: null, label: 'Local game' });
-    if (A.online !== 'unavailable') {
-      if (h) list.push({ kind: 'host', at: h.savedAt || 0, code: h.code, label: 'Online game ' + h.code + ' (host)' });
-      if (g) list.push({ kind: 'guest', at: g.savedAt || 0, code: g.code, label: 'Online game ' + g.code });
-    }
+
+  /* ------------------------------------------------------------------ saves + menu */
+  function loadSave(kind) {
+    var s;
+    if (kind === 'local') { s = lsGet(LOCAL_KEY); return (s && validState(s.state) && s.state.phase !== 'gameOver') ? s : null; }
+    s = lsGet(SERVER_KEY);
+    return (s && typeof s.code === 'string' && Date.now() - (s.savedAt || 0) < SERVER_SAVE_TTL) ? s : null;
+  }
+  // Saves that could be resumed now: local always; online ones while online play is (or may still be) available.
+  function resumable() {
+    var list = [], l = loadSave('local'), sv = loadSave('server');
+    if (l) list.push({ kind: 'local', at: l.savedAt || 0, label: 'Local game · round ' + (l.state.round || 1) });
+    if (sv && A.online !== 'unavailable') list.push({ kind: 'server', at: sv.savedAt || 0, code: sv.code, label: 'Online game ' + sv.code });
     list.sort(function (a, b) { return b.at - a.at; });
-    return list[0] || null;
+    return list;
   }
   function showMenu() {
     A.screen = 'menu'; A.lobbyKey = null; A.renderKey = null;
-    var r = resumeInfo();
-    A.menuResumeKey = JSON.stringify(r);
+    var r = resumable()[0] || null;
     ui('showMenu', { canResume: !!r, online: A.online, openGames: A.openGames.slice(), resume: r });
   }
+  function uiScreen() { var d = ui('_debug'); return d && typeof d.screen === 'string' ? d.screen : null; }
 
   /* ------------------------------------------------------------------ rendering */
-  function hostPid() { return (A.state && A.state.players[0]) ? A.state.players[0].id : null; }
-  function controllable() {
-    var st = A.state;
-    if (!st) return [];
-    if (A.mode === 'local') return st.players.filter(function (p) { return !p.isBot; }).map(function (p) { return p.id; });
-    if (A.mode === 'host') return hostPid() ? [hostPid()] : [];
-    if (A.mode === 'guest') return A.myPid ? [A.myPid] : [];
-    return [];
+  function refresh(force) {
+    var ad = A.ad;
+    if (!ad) return;
+    var st = null, lb = null;
+    try { st = ad.state(); } catch (e) { logErr('adapter.state failed', e); }
+    if (st) { renderGame(ad, st, force); return; }
+    try { lb = ad.lobby(); } catch (e) { logErr('adapter.lobby failed', e); }
+    if (lb) showLobbyView(lb, force);
   }
-  function seatCids() {
-    if (A.mode === 'host') return A.seats.map(function (s) { return s.cid || null; });
-    if (A.mode === 'guest' && A.guestLb) return A.guestLb.cids || [];
-    return [];
-  }
-  function pidForCid(cid) {
-    var i = seatCids().indexOf(cid);
-    return (i >= 0 && A.state && A.state.players[i]) ? A.state.players[i].id : null;
-  }
-  function chatLines() {
-    if (!A.sess || typeof A.sess.chat !== 'function') return [];
-    return A.sess.chat().map(function (l) { return { pid: pidForCid(l.cid), name: l.name, text: l.text, at: l.at }; });
-  }
-  function connectedMap() {
-    var out = {};
-    if (!A.sess || !A.state || A.mode === 'local') return out;
-    var cids = seatCids();
-    A.state.players.forEach(function (p, i) {
-      if (p.isBot) return;
-      if (A.mode === 'guest' && i === 0) { out[p.id] = !A.hostGone; return; }
-      out[p.id] = !!(cids[i] && A.sess.present(cids[i]));
-    });
-    return out;
-  }
-  function buildCtx() {
-    var online = A.mode === 'host' || A.mode === 'guest';
+  function buildCtx(ad) {
+    var info = ad.info() || {};
+    var ctl = ad.controllable() || [];
     return {
-      mode: A.mode,
-      controllable: controllable(),
-      code: online ? A.code : null,
-      connection: online ? A.connection : 'ok',
-      hostGone: A.mode === 'guest' ? !!A.hostGone : false,
-      chat: chatLines(),
-      canEndGame: A.mode === 'local' || A.mode === 'host',
+      mode: ad.kind,
+      controllable: ctl.slice(),
+      code: info.code || null,
+      connection: info.connection || 'ok',
+      hostGone: !!info.hostGone,
+      chat: ad.chat() || [],
+      canEndGame: !!info.canEndGame,
+      autoPlayAt: (typeof info.autoPlayAt === 'number' && isFinite(info.autoPlayAt)) ? info.autoPlayAt : null,
       // extras (optional for the UI)
-      me: A.mode === 'host' ? hostPid() : (A.mode === 'guest' ? A.myPid : null),
-      spectator: A.mode === 'guest' && !A.myPid,
-      connected: connectedMap()
+      me: ad.kind === 'local' ? null : (ctl[0] || null),
+      spectator: ad.kind !== 'local' && !ctl.length,
+      connected: info.connected || {}
     };
   }
-  function renderGame(force) {
-    if (!A.state) return;
-    var ctx = buildCtx();
+  function renderGame(ad, st, force) {
+    var ctx = buildCtx(ad);
     var last = ctx.chat.length ? ctx.chat[ctx.chat.length - 1] : null;
-    var key = A.state.seq + '|' + JSON.stringify([ctx.mode, ctx.controllable, ctx.code, ctx.connection, ctx.hostGone,
-      ctx.canEndGame, ctx.chat.length, last ? last.at + ':' + last.text : '', ctx.connected]);
+    var key = st.seq + '|' + st.phase + '|' + JSON.stringify([ctx.mode, ctx.controllable, ctx.code, ctx.connection, ctx.hostGone,
+      ctx.canEndGame, ctx.autoPlayAt, ctx.chat.length, last ? last.at + ':' + last.text : '', ctx.connected, st.options && st.options.endsAt]);
     if (!force && A.screen === 'game' && key === A.renderKey) return;
     A.renderKey = key;
-    A.screen = 'game';
-    ui('render', A.state, ctx);
+    A.screen = 'game'; A.lobbyKey = null;
+    ui('render', st, ctx);
   }
   function showLobbyView(view, force) {
     var key = JSON.stringify(view);
     if (!force && A.screen === 'lobby' && key === A.lobbyKey) return;
-    A.lobbyKey = key; A.screen = 'lobby';
+    A.lobbyKey = key; A.screen = 'lobby'; A.renderKey = null;
     ui('showLobby', view);
   }
 
-  /* ------------------------------------------------------------------ authoritative apply (local + host) */
-  function applyAuth(pid, action) {
-    var st = A.state, res = null;
-    if (!st) return { ok: false, error: 'No game in progress' };
-    try { res = Eng().applyAction(st, pid, action); } catch (e) { logErr('engine threw on ' + (action && action.type), e); res = { ok: false, error: 'The rules engine hit an error' }; }
-    if (!res || !res.ok || !res.state) return { ok: false, error: (res && res.error) || 'That move is not allowed right now' };
-    var next = res.state;
-    // House rule: time limit — checked after every successful endTurn (engine stays pure).
-    if (action.type === 'endTurn' && next.phase !== 'gameOver' && next.options && next.options.endsAt &&
-        Date.now() >= next.options.endsAt) {
-      var cp = null;
-      try { cp = Eng().currentPlayer(next); } catch (e) { cp = null; }
-      var r2 = null;
-      try { r2 = Eng().applyAction(next, cp ? cp.id : pid, { type: 'endGame', reason: 'time' }); } catch (e) { logErr('endGame(time) threw', e); }
-      if (r2 && r2.ok && r2.state) next = r2.state;
-    }
-    A.state = next;
-    committed();
-    return { ok: true };
-  }
-  function committed() {
-    if (A.mode === 'local') saveLocal();
-    else if (A.mode === 'host') { if (A.sess) A.sess.setState(A.state); queueHostSave(); }
-    renderGame();
-    scheduleBots();
-  }
-  function saveLocal() {
-    if (A.mode !== 'local' || !A.state) return;
-    if (A.state.phase === 'gameOver') { lsDel(LOCAL_KEY); return; }
-    lsSet(LOCAL_KEY, { v: 1, state: A.state, savedAt: Date.now() });
-  }
-  // Deferred to a microtask so CHI.Net has recorded the ack (ak) of the guest action being processed.
-  function queueHostSave() {
-    if (A.saveQueued) return;
-    A.saveQueued = true;
-    var gen = A.gen;
-    Promise.resolve().then(function () { A.saveQueued = false; if (gen === A.gen) saveHost(); });
-  }
-  function saveHost() {
-    if (A.mode !== 'host' || !A.sess) return;
-    if (A.started && A.state && A.state.phase === 'gameOver') { lsDel(HOST_KEY); return; }
-    lsSet(HOST_KEY, {
-      v: 1, code: A.code, cid: A.sess.cid, profile: A.profile, seats: A.seats, rules: A.rules, started: A.started,
-      kicked: Object.keys(A.kicked), state: A.started ? A.state : null, ak: A.sess.ackMap(), hv: A.sess.version(), savedAt: Date.now()
-    });
-  }
-
-  /* ------------------------------------------------------------------ bots */
-  function botsActive() { return A.mode === 'local' || (A.mode === 'host' && A.started); }
+  /* ------------------------------------------------------------------ computer players + never-stall fallbacks */
   function onlyBotsLeft(st) { return st.players.every(function (p) { return p.bankrupt || p.isBot; }); }
-  function scheduleBots() {
-    clearBot();
-    var st = A.state;
-    if (!st || st.phase === 'gameOver' || !botsActive()) return;
-    var pid = who(st), p = pid && playerOf(st, pid);
-    if (!p || !p.isBot) return;
-    var ms = onlyBotsLeft(st) ? delays.fast : (A.mode === 'host' ? delays.host : delays.local);
-    A.botTimer = setTimeout(botStep, ms);
-  }
   function raiseCash(st, pid) {
     var E = Eng(), out = [], mine = [];
     try { mine = E.propsOf(st, pid) || []; } catch (e) { mine = []; }
@@ -256,6 +323,7 @@
     mine.forEach(function (idx) { try { var r = E.canMortgage(st, pid, idx); if (r && r.ok) out.push({ type: 'mortgage', idx: idx }); } catch (e) { /* ignore */ } });
     return out;
   }
+  // The never-stall list: conservative moves that keep the game going (never trades, never buys).
   function fallbackActions(st, pid) {
     var L = legalOf(st, pid), out = [];
     if (st.trade) {
@@ -271,387 +339,386 @@
     if (st.phase === 'buy') out.push({ type: 'auction' });
     if (st.phase === 'preRoll') out.push({ type: 'roll' });
     if (st.phase === 'postRoll') out.push({ type: st.canRollAgain ? 'roll' : 'endTurn' });
-    ['roll', 'endTurn', 'pass', 'payJail', 'auction', 'buy'].forEach(function (t) { if (L.indexOf(t) >= 0) out.push({ type: t }); });
+    ['roll', 'endTurn', 'pass', 'payJail', 'auction', 'payDebt', 'bankrupt'].forEach(function (t) { if (L.indexOf(t) >= 0) out.push({ type: t }); });
     return out;
+  }
+  function scheduleBots() {
+    clearBot();
+    var ad = A.ad;
+    if (!ad || !ad.authoritative || !ad.botsActive()) return;
+    var st = ad.state();
+    if (!st || st.phase === 'gameOver') return;
+    var pid = who(st), p = pid && playerOf(st, pid);
+    if (!p || !p.isBot) return;
+    A.botTimer = setTimeout(botStep, onlyBotsLeft(st) ? timing.fast : timing.local);
   }
   function botStep() {
     A.botTimer = null;
-    var st = A.state;
-    if (!st || st.phase === 'gameOver' || !botsActive()) return;
-    if (A.mode === 'local' && pageHidden()) { A.botTimer = setTimeout(botStep, 1000); return; }
+    var ad = A.ad;
+    if (!ad || !ad.authoritative || !ad.botsActive()) return;
+    var st = ad.state();
+    if (!st || st.phase === 'gameOver') return;
+    if (pageHidden()) { A.botTimer = setTimeout(botStep, 1000); return; }      // don't race ahead in a background tab
     var pid = who(st), p = pid && playerOf(st, pid);
     if (!p || !p.isBot) return;
     var tkey = st.turn + '/' + (st.round || 0);
-    if (tkey !== A.botTurnKey) { A.botTurnKey = tkey; A.botTurnActs = 0; }
-    A.botTurnActs++;
+    if (tkey !== A.botKey) { A.botKey = tkey; A.botActs = 0; }
+    A.botActs++;
     var tries = [];
-    if (A.botTurnActs <= 150 && CHI.AI && typeof CHI.AI.decide === 'function') {
+    if (A.botActs <= 150 && CHI.AI && typeof CHI.AI.decide === 'function') {     // per-turn cap: AI loops can't hang the game
       var act = null;
       try { act = CHI.AI.decide(st, pid); } catch (e) { logErr('AI.decide threw', e); }
-      if (isObj(act) && typeof act.type === 'string') tries.push(act);
+      if (isObj(act) && typeof act.type === 'string' && act.type !== 'endGame') tries.push(act);
     }
     tries = tries.concat(fallbackActions(st, pid));
     for (var i = 0; i < tries.length; i++) {
-      if (applyAuth(pid, tries[i]).ok) return;
+      if (!core.alive(ad)) return;
+      var r = ad.commit(pid, tries[i]);
+      if (r && r.ok) { A.botStuck = 0; return; }
     }
-    if (root.console) console.warn('[app] computer player ' + pid + ' found no legal move');
-    toast('A computer player is stuck. The host can end the game.', 'error');
+    // Nothing applied (should never happen): retry a few times, then end the game rather than hang forever.
+    A.botStuck++;
+    if (root.console) console.warn('[app] computer player ' + pid + ' found no legal move (' + A.botStuck + ')');
+    if (A.botStuck < 4) { A.botTimer = setTimeout(botStep, timing.stuckRetry); return; }
+    A.botStuck = 0;
+    if ((ad.commit(currentPid(st) || pid, { type: 'endGame', reason: 'manual' }) || {}).ok) toast('A computer player got stuck, so the game was ended.', 'error');
+    else toast('A computer player is stuck. Leave the game to continue.', 'error');
   }
 
-  /* ------------------------------------------------------------------ local mode */
+  /* ================================================================== LOCAL ADAPTER */
+  function localAdapter(state) {
+    var ad = { kind: 'local', authoritative: true, st: state };
+    ad.state = function () { return ad.st; };
+    ad.lobby = function () { return null; };
+    ad.controllable = function () { return ad.st.players.filter(function (p) { return !p.isBot; }).map(function (p) { return p.id; }); };
+    ad.info = function () { return { code: null, connection: 'ok', hostGone: false, canEndGame: true, autoPlayAt: null }; };
+    ad.chat = function () { return []; };
+    ad.botsActive = function () { return true; };
+    ad.save = function () {
+      if (ad.st.phase === 'gameOver') { lsDel(LOCAL_KEY); return; }
+      lsSet(LOCAL_KEY, { v: 1, state: ad.st, savedAt: Date.now() });
+    };
+    ad.commit = function (pid, a) {
+      var r = core.apply(ad.st, pid, a);
+      if (!r.ok) return r;
+      ad.st = r.state;
+      ad.save();
+      core.committed();
+      return { ok: true };
+    };
+    ad.act = function (pid, action) {
+      var st = ad.st, ctl = ad.controllable(), actor = pid;
+      if (action.type === 'endGame') {
+        if (ctl.indexOf(actor) < 0) actor = ctl[0] || currentPid(st);
+        action = { type: 'endGame', reason: (action.reason === 'time' || action.reason === 'rounds') ? action.reason : 'manual' };
+      } else if (ctl.indexOf(pid) < 0) {
+        var p = playerOf(st, pid);
+        toast(p && p.isBot ? 'A computer player is deciding.' : 'That seat is not playing right now.', 'error');
+        return;
+      }
+      var r = ad.commit(actor, action);
+      if (!r.ok) toast(r.error, 'error');
+    };
+    ad.lobbyCmd = noop;
+    ad.say = noop;
+    ad.leave = noop;
+    return ad;
+  }
+  // Setup rows -> engine players: cleaned names (bots get distinct street names), and distinct colours and tokens
+  // (an explicit pick wins in seat order; duplicates and blanks get the first free palette entry).
   function sanitizePlayers(list) {
-    var D = CHI.DATA || {}, C = D.COLORS || ['#e4002b'], T = D.TOKENS || [{ id: 'hotdog' }];
+    var D = CHI.DATA || {}, C = (D.COLORS || ['#e4002b']).map(function (c) { return String(c).toLowerCase(); });
+    var T = (D.TOKENS || [{ id: 'hotdog' }]).map(function (t) { return t.id; });
     if (!Array.isArray(list)) return [];
-    return list.slice(0, MAX_SEATS).filter(isObj).map(function (p, i) {
-      var prof = profileOf({ name: p.name, color: p.color || C[i % C.length], token: p.token || T[i % T.length].id });
-      if (!p.name) prof.name = (p.isBot ? BOT_NAMES[i % BOT_NAMES.length] : 'Player ' + (i + 1));
-      return { name: prof.name, color: prof.color, token: prof.token, isBot: !!p.isBot };
+    var rows = list.slice(0, MAX_SEATS).filter(isObj);
+    var names = [], colors = [], tokens = [];
+    var out = rows.map(function (p, i) {
+      var prof = profileOf({ name: p.name, color: p.color, token: p.token });
+      if (!p.name || !String(p.name).trim()) {
+        if (p.isBot) { var nm = BOT_NAMES.filter(function (b) { return names.indexOf(b) < 0; })[0]; prof.name = nm || ('Computer ' + (i + 1)); }
+        else prof.name = 'Player ' + (i + 1);
+      }
+      names.push(prof.name);
+      var col = (typeof p.color === 'string' && C.indexOf(p.color.toLowerCase()) >= 0) ? p.color.toLowerCase() : null;
+      var tok = (typeof p.token === 'string' && T.indexOf(p.token) >= 0) ? p.token : null;
+      if (col && colors.indexOf(col) >= 0) col = null;
+      if (tok && tokens.indexOf(tok) >= 0) tok = null;
+      colors.push(col); tokens.push(tok);
+      return { name: prof.name, color: col, token: tok, isBot: !!p.isBot };
     });
+    out.forEach(function (p, i) {
+      if (!p.color) { p.color = C.filter(function (c) { return colors.indexOf(c) < 0; })[0] || C[i % C.length]; colors[i] = p.color; }
+      if (!p.token) { p.token = T.filter(function (t) { return tokens.indexOf(t) < 0; })[0] || T[i % T.length]; tokens[i] = p.token; }
+    });
+    return out;
   }
   function onStartLocal(cfg) {
     if (!Eng()) { toast('The game engine failed to load.', 'error'); return; }
     var players = sanitizePlayers(cfg && cfg.players);
-    if (players.length < 2) { toast('Add at least 2 players.', 'error'); return; }
+    var D = CHI.DATA || {}, minP = (D.RULES && D.RULES.minPlayers) || 2;
+    if (players.length < minP) { toast('Add at least ' + minP + ' players.', 'error'); return; }
     var st;
-    try { st = Eng().createGame({ players: players, seed: seed(), rules: gameRules(cfg && cfg.rules) }); }
+    try { st = Eng().createGame({ players: players, seed: rand32(), rules: gameRules(cfg && cfg.rules) }); }
     catch (e) { logErr('createGame failed', e); toast('Could not start the game: ' + errMsg(e), 'error'); return; }
     if (!validState(st)) { toast('Could not start the game.', 'error'); return; }
-    teardown();
-    A.mode = 'local'; A.state = st;
-    saveLocal();
-    renderGame(true);
-    scheduleBots();
+    A.connecting = false;
+    var ad = localAdapter(st);
+    ad.save();
+    activate(ad);
   }
   function resumeLocal() {
     var s = loadSave('local');
     if (!s) { toast('There is no saved game to resume.', 'info'); showMenu(); return; }
-    teardown();
-    A.mode = 'local'; A.state = s.state;
-    renderGame(true);
-    scheduleBots();
+    activate(localAdapter(s.state));
   }
 
-  /* ------------------------------------------------------------------ host mode */
-  function seatIndexOf(cid) { for (var i = 0; i < A.seats.length; i++) if (cid && A.seats[i].cid === cid) return i; return -1; }
-  function pickFrom(pool, pref, used) {
-    if (pref && pool.indexOf(pref) >= 0 && used.indexOf(pref) < 0) return pref;
-    for (var i = 0; i < pool.length; i++) if (used.indexOf(pool[i]) < 0) return pool[i];
-    return pref || pool[0];
-  }
-  function pickColor(pref) { return pickFrom((CHI.DATA && CHI.DATA.COLORS) || ['#e4002b'], pref, A.seats.map(function (s) { return s.co; })); }
-  function pickToken(pref) {
-    var ids = ((CHI.DATA && CHI.DATA.TOKENS) || [{ id: 'hotdog' }]).map(function (t) { return t.id; });
-    return pickFrom(ids, pref, A.seats.map(function (s) { return s.tk; }));
-  }
-  function uniqueName(nm) {
-    var names = A.seats.map(function (s) { return s.nm.toLowerCase(); });
-    if (names.indexOf(nm.toLowerCase()) < 0) return nm;
-    for (var k = 2; k < 10; k++) { var c = nm.slice(0, 12).trim() + ' ' + k; if (names.indexOf(c.toLowerCase()) < 0) return c; }
-    return nm;
-  }
-  function makeBotSeat() {
-    var names = A.seats.map(function (s) { return s.nm; }), nm = null;
-    for (var i = 0; i < BOT_NAMES.length; i++) if (names.indexOf(BOT_NAMES[i]) < 0) { nm = BOT_NAMES[i]; break; }
-    return { cid: null, nm: nm || ('Bot ' + (A.seats.length + 1)), tk: pickToken(null), co: pickColor(null), bot: true };
-  }
-  function lobbyWire() {
-    if (A.started) return { started: true, max: MAX_SEATS, cids: A.seats.map(function (s) { return s.cid || null; }) };
-    return {
-      started: false, max: MAX_SEATS, rules: publicRules(A.rules), kicked: Object.keys(A.kicked).slice(-12),
-      seats: A.seats.map(function (s) { return { cid: s.cid || null, nm: s.nm, tk: s.tk, co: s.co, bot: !!s.bot }; })
-    };
-  }
-  function showHostLobby(force) {
-    if (A.mode !== 'host' || !A.sess || A.started) return;
-    var seats = A.seats.map(function (s, i) {
-      return { seat: i, name: s.nm, color: s.co, token: s.tk, bot: !!s.bot, you: i === 0, connected: !!(s.bot || i === 0 || A.sess.present(s.cid)) };
-    });
-    var open = MAX_SEATS - seats.length;
-    var note = seats.length < 2 ? 'Share the code ' + A.code + ' with friends, or add computer players.'
-      : (open > 0 ? 'Ready to start. ' + open + ' seat' + (open === 1 ? '' : 's') + ' still open.' : 'The table is full. Ready to start.');
-    showLobbyView({ code: A.code, isHost: true, seats: seats, canStart: seats.length >= 2, note: note, rules: publicRules(A.rules) }, force);
-  }
-  function hostLobbyChanged() {
-    if (A.mode !== 'host' || !A.sess) return;
-    A.sess.setLobby(lobbyWire());
-    A.sess.setAdvert(A.started ? null : { seats: A.seats.length, max: MAX_SEATS });
-    queueHostSave();
-    showHostLobby();
-  }
-  function onHostChange(ev) {
-    if (A.mode !== 'host' || !A.sess) return;
-    A.connection = A.sess.connection();
-    if (!A.started) {
-      var changed = false;
-      A.sess.guests().forEach(function (g) {
-        var i = seatIndexOf(g.cid);
-        if (g.bye) { if (i > 0) { A.seats.splice(i, 1); changed = true; } return; }
-        if (i >= 0 || A.kicked[g.cid] || A.seats.length >= MAX_SEATS) return;
-        A.seats.push({ cid: g.cid, nm: uniqueName(g.nm), tk: pickToken(g.tk), co: pickColor(g.co), bot: false });
-        changed = true;
-      });
-      if (changed) hostLobbyChanged(); else showHostLobby();
-      return;
+  /* ================================================================== SERVER ADAPTER (CHI.NetHttp ServerSession) */
+  function serverAdapter(sess, prof) {
+    var ad = { kind: 'server', authoritative: false, leaseCode: sess.code, code: sess.code, profile: prof,
+      v: null, seq: -1, st: null, raw: null, offsets: [], pending: 0, ended: false, chatLines: [], chatSeen: {} };
+    function S(name, dflt, arg) {         // tolerant call into the session (optional members may be missing)
+      try { return typeof sess[name] === 'function' ? sess[name](arg) : dflt; } catch (e) { logErr('session.' + name + ' failed', e); return dflt; }
     }
-    renderGame();
-  }
-  // Guest action intent (already parsed by CHI.Net). Returns {ok, error} to acknowledge, or null to ignore.
-  function onGuestAct(cid, a) {
-    if (A.mode !== 'host') return null;
-    if (!A.started || !A.state) return { ok: false, error: 'The game has not started yet' };
-    var i = seatIndexOf(cid);
-    if (i === 0) return null;                       // the host's own seat is only played on the host's screen
-    if (i < 0 || A.seats[i].bot) return { ok: false, error: 'You are watching this game' };
-    var action = NetM().sanitizeAction(a);
-    if (!action) return { ok: false, error: 'That action was not understood' };
-    if (action.type === 'endGame') return { ok: false, error: 'Only the host can end the game' };
-    var pl = A.state.players[i];
-    if (!pl) return { ok: false, error: 'No such seat' };
-    return applyAuth(pl.id, action);
-  }
-  function wireHost(sess) {
-    sess.onChange(onHostChange);
-    sess.onAct(onGuestAct);
-  }
-  function ensureOnline() {
-    var N = NetM();
-    if (!N) return Promise.resolve(false);
-    return N.available();
-  }
-  function onHostOnline(profile) {
-    if (A.connecting) return;
-    var prof = profileOf(profile);
-    A.connecting = true;
-    var gen = ++A.gen;
-    ensureOnline().then(function (ok) {
-      if (!ok) throw new Error('Online play is not available on this page (you need to be signed in to Claude).');
-      return NetM().host(prof);
-    }).then(function (sess) {
-      A.connecting = false;
-      if (gen !== A.gen) { sess.leave(); return; }
-      teardown();
-      A.mode = 'host'; A.sess = sess; A.code = sess.code; A.profile = prof;
-      A.seats = [{ cid: sess.cid, nm: prof.name, tk: prof.token, co: prof.color, bot: false }];
-      A.rules = defaultRules(); A.started = false; A.kicked = {};
-      lsDel(GUEST_KEY);
-      hostLobbyChanged();
-      wireHost(sess);
-    }).catch(function (e) {
-      A.connecting = false;
-      toast(errMsg(e), 'error');
-    });
-  }
-  function startHostGame() {
-    if (A.seats.length < 2) { toast('You need at least 2 players.', 'error'); return; }
-    if (!Eng()) { toast('The game engine failed to load.', 'error'); return; }
-    var st;
-    try {
-      st = Eng().createGame({
-        players: A.seats.map(function (s) { return { name: s.nm, color: s.co, token: s.tk, isBot: !!s.bot }; }),
-        seed: seed(), rules: gameRules(A.rules)
-      });
-    } catch (e) { logErr('createGame failed', e); toast('Could not start the game: ' + errMsg(e), 'error'); return; }
-    if (!validState(st)) { toast('Could not start the game.', 'error'); return; }
-    A.state = st; A.started = true;
-    A.sess.setAdvert(null);
-    A.sess.setLobby(lobbyWire());
-    A.sess.setState(st);
-    queueHostSave();
-    renderGame(true);
-    scheduleBots();
-  }
-  function onLobbyCmd(cmd) {
-    if (A.mode !== 'host') { if (A.mode === 'guest') toast('Only the host can change the table.', 'info'); return; }
-    if (A.started || !isObj(cmd)) return;
-    switch (cmd.type) {
-      case 'addBot':
-        if (A.seats.length >= MAX_SEATS) { toast('The table is full.', 'info'); return; }
-        A.seats.push(makeBotSeat());
-        break;
-      case 'removeSeat':
-        var i = typeof cmd.seat === 'string' ? parseInt(cmd.seat, 10) : cmd.seat;
-        if (!(i >= 1 && i < A.seats.length)) return;
-        if (A.seats[i].cid) A.kicked[A.seats[i].cid] = true;
-        A.seats.splice(i, 1);
-        break;
-      case 'rules':
-        A.rules = cleanRules(cmd.rules);
-        break;
-      case 'start':
-        startHostGame();
-        return;
-      default:
-        return;
+    function view() { var v = S('view', null); return isObj(v) ? v : null; }
+    function offset() {                  // server clock minus this page's clock
+      var o = S('clockOffset', null);
+      if (typeof o === 'number' && isFinite(o)) return o;
+      if (!ad.offsets.length) return 0;
+      var s = ad.offsets.slice().sort(function (a, b) { return a - b; });
+      return s[s.length >> 1];
     }
-    hostLobbyChanged();
-  }
-  function resumeHost() {
-    var h = loadSave('host');
-    if (!h) { toast('There is no hosted game to resume.', 'info'); showMenu(); return; }
-    if (A.connecting) return;
-    A.connecting = true;
-    var gen = ++A.gen;
-    ensureOnline().then(function (ok) {
-      if (!ok) throw new Error('Online play is not available on this page.');
-      return NetM().host(h.profile || { name: h.seats[0].nm, color: h.seats[0].co, token: h.seats[0].tk }, h.code, { cid: h.cid, ak: h.ak, hv: h.hv });
-    }).then(function (sess) {
-      A.connecting = false;
-      if (gen !== A.gen) { sess.leave(); return; }
-      teardown();
-      A.mode = 'host'; A.sess = sess; A.code = sess.code; A.profile = profileOf(h.profile);
-      A.seats = h.seats.slice(0, MAX_SEATS).filter(isObj).map(function (s) { return { cid: s.cid || null, nm: String(s.nm || 'Player'), tk: s.tk, co: s.co, bot: !!s.bot }; });
-      A.rules = cleanRules(h.rules); A.started = !!h.started; A.kicked = {};
-      (h.kicked || []).forEach(function (c) { A.kicked[c] = true; });
-      if (A.started) {
-        A.state = h.state;
-        sess.setAdvert(null);
-        sess.setLobby(lobbyWire());
-        sess.setState(A.state);
-        queueHostSave();
-        renderGame(true);
-        scheduleBots();
-      } else hostLobbyChanged();
-      wireHost(sess);
-      toast('Game ' + A.code + ' is back online.', 'good');
-    }).catch(function (e) {
-      A.connecting = false;
-      toast(errMsg(e), 'error');
-    });
-  }
-
-  /* ------------------------------------------------------------------ guest mode */
-  function clockFix(st, off) {
-    if (!st.options || typeof st.options.endsAt !== 'number' || !(Math.abs(off) >= 2000)) return st;
-    var c = {}, k;
-    for (k in st) if (Object.prototype.hasOwnProperty.call(st, k)) c[k] = st[k];
-    c.options = {};
-    for (k in st.options) if (Object.prototype.hasOwnProperty.call(st.options, k)) c.options[k] = st.options[k];
-    c.options.endsAt = st.options.endsAt - off;   // host clock -> local clock
-    return c;
-  }
-  function showGuestLobby(lb) {
-    var s = A.sess, seats = [], mine = -1;
-    if (lb && !lb.started) seats = lb.seats.map(function (x, i) {
-      if (x.cid && x.cid === s.cid) mine = i;
-      return { seat: i, name: x.nm, color: x.co, token: x.tk, bot: x.bot, you: !!(x.cid && x.cid === s.cid),
-        connected: !!(x.bot || (i === 0 ? !A.hostGone : s.present(x.cid))) };
-    });
-    var kicked = !!(lb && Array.isArray(lb.kicked) && lb.kicked.indexOf(s.cid) >= 0);
-    var note;
-    if (!lb) note = 'Connecting to the host…';
-    else if (A.hostGone) note = 'The host disconnected. Waiting for them to come back…';
-    else if (mine >= 0) note = "You're in! Waiting for the host to start the game…";
-    else if (kicked) note = 'The host removed you from the table. You can still watch once the game starts.';
-    else if (seats.length >= (lb.max || MAX_SEATS)) note = 'The table is full. You will watch as a spectator.';
-    else note = 'Taking a seat…';
-    showLobbyView({ code: A.code, isHost: false, seats: seats, canStart: false, note: note,
-      rules: (lb && lb.rules) ? publicRules(lb.rules) : publicRules(defaultRules()) });
-  }
-  function onGuestChange(ev) {
-    if (A.mode !== 'guest' || !A.sess) return;
-    var s = A.sess, h = s.hostInfo();
-    A.hostGone = s.hostGone();
-    A.connection = s.connection();
-    if (ev && ev.busy) ui('busy', s.busy());
-    var lb = h ? h.lb : null;
-    if (lb) A.guestLb = lb;
-    if (lb && lb.started) {
-      var st = s.state();
-      if (st) {
-        if (st !== A.lastDecoded) { A.lastDecoded = st; A.state = clockFix(st, s.clockOffset()); }
-        var i = lb.cids.indexOf(s.cid);
-        A.myPid = (i >= 0 && A.state.players[i]) ? A.state.players[i].id : null;
-        renderGame();
+    function you() { return (ad.v && isObj(ad.v.you)) ? ad.v.you : {}; }
+    function isHost() { return !!you().isHost; }
+    function connection() { var c = S('connection', 'ok'); return c === 'reconnecting' || c === 'lost' ? c : 'ok'; }
+    function clockFix(st, off) {           // server clock -> this page's clock, for the time-limit countdown
+      if (!st.options || typeof st.options.endsAt !== 'number' || !(Math.abs(off) >= 1000)) return st;
+      var c = {}, k;
+      for (k in st) if (own(st, k)) c[k] = st[k];
+      c.options = {};
+      for (k in st.options) if (own(st.options, k)) c.options[k] = st.options[k];
+      c.options.endsAt = st.options.endsAt - off;
+      return c;
+    }
+    function save() {
+      if (ad.ended) { lsDel(SERVER_KEY); return; }
+      var r = S('resumeInfo', null);
+      lsSet(SERVER_KEY, { v: 1, code: ad.code, profile: ad.profile, resume: isObj(r) ? r : null, savedAt: Date.now() });
+    }
+    function mergeChat(list) {
+      if (!Array.isArray(list)) return;
+      list.forEach(function (c) {
+        if (!isObj(c) || typeof c.text !== 'string') return;
+        var key = String(c.n) + ':' + String(c.at) + ':' + c.text;
+        if (ad.chatSeen[key]) return;
+        ad.chatSeen[key] = 1;
+        ad.chatLines.push({ pid: typeof c.pid === 'string' ? c.pid : null, name: typeof c.name === 'string' ? c.name : 'Player',
+          text: c.text.slice(0, 80), at: typeof c.at === 'number' ? c.at - offset() : Date.now() });
+      });
+      if (ad.chatLines.length > CHAT_KEEP) ad.chatLines = ad.chatLines.slice(-CHAT_KEEP);
+    }
+    function sync() {
+      var v = view();
+      if (!v) return;
+      var fresh = v !== ad.v || v.seq !== ad.seq;        // a client may replace the view object or update it in place
+      if (fresh) {
+        if (typeof v.now === 'number' && isFinite(v.now) && v.seq !== ad.seq) {
+          ad.offsets.push(v.now - Date.now());
+          if (ad.offsets.length > 9) ad.offsets.shift();
+        }
+        ad.v = v; ad.seq = v.seq;
+        mergeChat(v.chat);
+      }
+      var raw = (v.started && validState(v.state)) ? v.state : null;
+      if (raw !== ad.raw || fresh) { ad.raw = raw; ad.st = raw ? clockFix(raw, offset()) : null; }
+      if (ad.st && ad.st.phase === 'gameOver' && !ad.ended) { ad.ended = true; save(); }
+    }
+    function onChange(ev) {
+      if (!core.alive(ad)) return;
+      sync();
+      if (ad.v && ad.v.closed && !ad.closedSeen) {
+        ad.closedSeen = true; ad.ended = true; save();
+        if (ad.st && ad.st.phase === 'gameOver') { core.refresh(); return; }    // keep the results on screen
+        core.ended(ad, ad.v.gone ? 'That game has ended or expired.' : 'The host closed this game.');
         return;
       }
+      if (ev && ev.waiting) toast('The server has not confirmed your move yet. Still trying…', 'info');
+      core.refresh();
     }
-    if (A.screen === 'game' && A.state) { renderGame(); return; }
-    showGuestLobby(lb);
+    function send(fn, label) {
+      ad.pending++;
+      core.busy(true);
+      Promise.resolve().then(fn).then(function (res) {
+        if (!core.alive(ad)) return;
+        ad.pending = Math.max(0, ad.pending - 1);
+        core.busy(ad.pending > 0);
+        if (res && res.ok === false) toast(res.error || (label + ' did not go through.'), 'error');
+        onChange();
+      }, function (e) {
+        if (!core.alive(ad)) return;
+        ad.pending = Math.max(0, ad.pending - 1);
+        core.busy(ad.pending > 0);
+        toast(errMsg(e), 'error');
+      });
+    }
+
+    ad.state = function () { return ad.st; };
+    ad.lobby = function () {
+      if (ad.st) return null;
+      var v = ad.v, y = you(), host = isHost();
+      if (!v) return { code: ad.code, isHost: false, seats: [], canStart: false, note: 'Connecting…', rules: publicRules(defaultRules()), chat: [] };
+      var seats = (Array.isArray(v.seats) ? v.seats : []).filter(isObj).map(function (s, i) {
+        return { seat: typeof s.seat === 'number' ? s.seat : i, name: String(s.name || 'Player'), color: s.color, token: s.token,
+          bot: !!s.bot, you: !!s.you, connected: s.bot ? true : s.connected !== false && !s.left };
+      });
+      var max = v.max || MAX_SEATS, open = max - seats.length, note;
+      if (connection() !== 'ok') note = 'Lost contact with the game server. Reconnecting…';
+      else if (host) note = seats.length < 2 ? 'Share the code ' + ad.code + ' with friends, or add computer players.'
+        : (open > 0 ? 'Ready to start. ' + open + ' seat' + (open === 1 ? '' : 's') + ' still open.' : 'The table is full. Ready to start.');
+      else if (y.kicked) note = 'The host removed you from the table. You can still watch once the game starts.';
+      else if (typeof y.seat === 'number') note = 'You\'re in! Waiting for the host to start the game…';
+      else if (open <= 0) note = 'The table is full. You will watch as a spectator.';
+      else note = 'Taking a seat…';
+      return { code: ad.code, isHost: host, seats: seats, canStart: !!v.canStart && host, note: note,
+        rules: publicRules(v.rules), chat: ad.chatLines.map(function (l) { return { name: l.name, text: l.text, at: l.at }; }) };
+    };
+    ad.controllable = function () {
+      var y = you();
+      if (!ad.st || typeof y.pid !== 'string') return [];
+      return playerOf(ad.st, y.pid) ? [y.pid] : [];
+    };
+    ad.info = function () {
+      var v = ad.v, con = {};
+      if (v && Array.isArray(v.seats)) v.seats.forEach(function (s) { if (isObj(s) && typeof s.pid === 'string' && !s.bot) con[s.pid] = s.connected !== false && !s.left; });
+      var at = v && typeof v.autoPlayAt === 'number' && isFinite(v.autoPlayAt) ? v.autoPlayAt - offset() : null;
+      return { code: ad.code, connection: connection(), hostGone: false, canEndGame: isHost(), autoPlayAt: at, connected: con };
+    };
+    ad.chat = function () { return ad.chatLines.slice(); };
+    ad.act = function (pid, action) {
+      if (!ad.st) return;
+      if (action.type === 'endGame') {
+        if (!isHost()) { toast('Only the host can end the game.', 'info'); return; }
+        send(function () { return sess.send({ type: 'endGame', reason: 'manual' }); }, 'Ending the game');
+        return;
+      }
+      var mine = ad.controllable()[0] || null;
+      if (!mine) { toast('You\'re watching this game.', 'info'); return; }
+      if (pid !== mine) { toast('You can only act for your own seat.', 'error'); return; }
+      var clean = sanitize(action);
+      if (!clean) { toast('That action was not understood.', 'error'); return; }
+      send(function () { return sess.send(clean); }, 'Your move');
+    };
+    ad.lobbyCmd = function (cmd) {
+      if (!isObj(cmd) || typeof cmd.type !== 'string') return;
+      if (!isHost()) { toast('Only the host can change the table.', 'info'); return; }
+      var c = cmd.type === 'rules' ? { type: 'rules', rules: publicRules(cleanRules(cmd.rules)) } : cmd;
+      send(function () { return sess.lobbyCmd(c); }, 'That change');
+    };
+    ad.say = function (text) {
+      var t = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!t) return;
+      Promise.resolve().then(function () { return sess.say(t); }).then(function (r) {
+        if (!core.alive(ad)) return;
+        if (r && r.ok === false && r.error) toast(r.error, 'info');      // e.g. the server's chat rate limit
+        onChange();
+      }, function (e) { if (core.alive(ad)) toast(errMsg(e), 'error'); });
+    };
+    ad.leave = function (explicit) {
+      if (explicit) {
+        if (!ad.st || ad.ended) lsDel(SERVER_KEY);          // left a lobby or a finished game: nothing to resume
+        S('leave', null);
+      } else if (typeof sess.close === 'function') S('close', null);
+      else S('leave', null);
+    };
+    ad.init = function () {
+      if (typeof sess.onChange === 'function') sess.onChange(onChange);
+      sync();
+      save();
+    };
+    return ad;
   }
-  function joinGame(code, prof, cid, isResume) {
+
+  /* ------------------------------------------------------------------ opening online sessions */
+  function pickTransport() {
+    var H = CHI.NetHttp;
+    if (!H || typeof H.available !== 'function') return Promise.resolve(null);
+    return withTimeout(Promise.resolve().then(function () { return H.available(); }), timing.onlineCheck, false)
+      .then(function (ok) { return ok === true ? { kind: 'http', api: H } : null; });
+  }
+  function whenOnline() {
+    if (!A.onlineReady) A.onlineReady = pickTransport().then(function (t) { A.transport = t; A.online = t ? 'available' : 'unavailable'; return t; },
+      function () { A.transport = null; A.online = 'unavailable'; return null; });
+    return A.onlineReady;
+  }
+  // how: 'host' | 'join' | 'resume'
+  function openOnline(how, args) {
     if (A.connecting) return;
     A.connecting = true;
     var gen = ++A.gen;
-    ensureOnline().then(function (ok) {
-      if (!ok) throw new Error('Online play is not available on this page (you need to be signed in to Claude).');
-      return NetM().join(code, prof, { cid: cid || undefined });
+    whenOnline().then(function (t) {
+      if (!t) throw new Error('Online play is not available right now.');
+      if (how === 'host') return t.api.host(args.profile);
+      if (args.fresh) return t.api.join(args.code, args.profile, null);      // another tab plays the saved seat: a new client
+      if (args.resume) return t.api.join(args.code, args.profile, args.resume);
+      return t.api.join(args.code, args.profile);                           // the transport may reclaim a seat it saved itself
     }).then(function (sess) {
       A.connecting = false;
-      if (gen !== A.gen) { sess.leave(); return; }
-      teardown();
-      A.mode = 'guest'; A.sess = sess; A.code = sess.code; A.profile = prof;
-      lsSet(GUEST_KEY, { v: 1, code: sess.code, cid: sess.cid, profile: prof, savedAt: Date.now() });
-      sess.onChange(onGuestChange);
-      onGuestChange({ host: true });
+      if (!sess || typeof sess !== 'object') throw new Error('Could not reach the game server.');
+      if (gen !== A.gen) { try { if (typeof sess.close === 'function') sess.close(); else sess.leave(); } catch (e) { /* ignore */ } return; }
+      activate(serverAdapter(sess, args.profile));
     }).catch(function (e) {
       A.connecting = false;
-      if (isResume) lsDel(GUEST_KEY);
+      if (gen !== A.gen) return;
+      if (how === 'resume' && e && (e.closed || e.status === 404 || e.status === 410 || e.code === 'not_found' || e.code === 'closed')) lsDel(SERVER_KEY);
       toast(errMsg(e), 'error');
-      if (A.screen === 'menu') showMenu();
-    });
-  }
-  function onJoinOnline(code, profile) {
-    var N = NetM(), c = N ? N.normalizeCode(String(code || '')) : null;
-    if (!c) { toast('Enter the 4-character game code, like K7QX.', 'error'); return; }
-    var prof = profileOf(profile);
-    var g = loadSave('guest');
-    joinGame(c, prof, (g && g.code === c) ? g.cid : null, false);
-  }
-  function guestSend(pid, action) {
-    if (action.type === 'endGame') { toast('Only the host can end the game.', 'info'); return; }
-    if (!A.myPid) { toast("You're watching this game.", 'info'); return; }
-    if (pid !== A.myPid) { toast('You can only act for your own seat.', 'error'); return; }
-    var clean = NetM().sanitizeAction(action);
-    if (!clean) { toast('That action was not understood.', 'error'); return; }
-    var sess = A.sess;
-    A.pendingSends++;
-    ui('busy', true);
-    sess.send(clean).then(function (res) {
-      if (sess !== A.sess) return;
-      A.pendingSends = Math.max(0, A.pendingSends - 1);
-      ui('busy', A.pendingSends > 0 || sess.busy());
-      if (!res || !res.ok) toast((res && res.error) || 'Move failed', 'error');
+      if (how === 'resume' || A.screen === 'menu') showMenu();
     });
   }
 
   /* ------------------------------------------------------------------ UI handlers */
   function onAction(pid, action) {
-    if (!A.state || !isObj(action) || typeof action.type !== 'string') return;
-    if (A.mode === 'guest') { guestSend(pid, action); return; }
-    if (A.mode !== 'local' && A.mode !== 'host') return;
-    if (!A.started && A.mode === 'host') return;
-    var ctl = controllable(), actor = pid;
-    if (action.type === 'endGame') {
-      if (ctl.indexOf(actor) < 0) { var cp = null; try { cp = Eng().currentPlayer(A.state); } catch (e) { cp = null; } actor = ctl[0] || (cp && cp.id); }
-    } else if (ctl.indexOf(pid) < 0) {
-      toast(A.mode === 'host' ? 'You can only act for your own seat.' : 'A computer player is deciding.', 'error');
-      return;
-    }
-    var r = applyAuth(actor, action);
-    if (!r.ok) toast(r.error, 'error');
+    if (!A.ad || !isObj(action) || typeof action.type !== 'string') return;
+    A.ad.act(pid, action);
+  }
+  function onHostOnline(profile) {
+    if (A.online !== 'available') { toast('Online play is not available right now.', 'info'); return; }
+    openOnline('host', { profile: profileOf(profile) });
+  }
+  function onJoinOnline(code, profile) {
+    if (A.online !== 'available') { toast('Online play is not available right now.', 'info'); return; }
+    var c = normalizeCode(code);
+    if (!c) { toast('Enter the 4-character game code, like K7QX.', 'error'); return; }
+    var sv = loadSave('server'), busyElsewhere = leaseHeldElsewhere(c);
+    // rejoining the game this browser saved: reclaim that seat, unless another live tab is playing it
+    var resume = (sv && sv.code === c && isObj(sv.resume) && !busyElsewhere) ? sv.resume : null;
+    openOnline('join', { code: c, profile: profileOf(profile), resume: resume, fresh: busyElsewhere });
+  }
+  function onLobbyCmd(cmd) {
+    if (!A.ad) return;
+    A.ad.lobbyCmd(cmd);
   }
   function onLeave() {
-    var wasLobby = A.screen === 'lobby';
-    if (A.mode === 'guest' && wasLobby) lsDel(GUEST_KEY);
-    if (A.mode === 'host' && !A.started) lsDel(HOST_KEY);
     A.connecting = false;
-    teardown();
+    A.gen++;
+    deactivate(true);
     showMenu();
   }
   function onResume() {
-    var r = resumeInfo();
-    if (!r) { toast('There is no saved game to resume.', 'info'); showMenu(); return; }
-    if (r.kind === 'local') { resumeLocal(); return; }
-    if (r.kind === 'host') { resumeHost(); return; }
-    var g = loadSave('guest');
-    joinGame(g.code, profileOf(g.profile), g.cid, true);
+    var go = function () {
+      var r = resumable()[0];
+      if (!r) { toast(A.online === 'unavailable' && loadSave('server') ? 'Online play is not available right now, so that online game can\'t be resumed.' : 'There is no saved game to resume.', 'info'); showMenu(); return; }
+      if (r.kind === 'local') { resumeLocal(); return; }
+      if (leaseHeldElsewhere(r.code)) { toast('Game ' + r.code + ' is already open in another tab.', 'info'); return; }
+      var s = loadSave('server');
+      openOnline('resume', { code: s.code, profile: profileOf(s.profile), resume: isObj(s.resume) ? s.resume : null });
+    };
+    var first = resumable()[0];
+    if ((first && first.kind === 'local') || A.online !== 'checking') go();
+    else whenOnline().then(go);
   }
   function onSay(text) {
-    if (!A.sess || (A.mode !== 'host' && A.mode !== 'guest')) return;
-    A.sess.say(text);
-    if (A.screen === 'game') renderGame();
+    if (!A.ad) return;
+    A.ad.say(String(text == null ? '' : text));
   }
-
   function guard(name, fn) {
     return function () {
       try { return fn.apply(null, arguments); } catch (e) { logErr(name + ' failed', e); toast('Something went wrong: ' + errMsg(e), 'error'); return undefined; }
@@ -672,17 +739,24 @@
   function boot() {
     if (A.booted) return;
     A.booted = true;
-    A.rules = defaultRules();
     if (!CHI.UI || typeof CHI.UI.init !== 'function') { logErr('CHI.UI is missing; the game cannot start.'); return; }
     ui('init', handlers);
     showMenu();
-    var N = NetM();
-    if (!N) { A.online = 'unavailable'; ui('setOnlineStatus', A.online); return; }
-    N.available().then(function (ok) {
-      A.online = ok ? 'available' : 'unavailable';
+    try {
+      // a closing tab gives up its online lease at once (a reload in the same tab keeps its tab id anyway)
+      if (typeof root.addEventListener === 'function') root.addEventListener('pagehide', function () { if (A.ad && A.ad.leaseCode) dropLease(A.ad.leaseCode); });
+    } catch (e) { /* ignore */ }
+    var before = JSON.stringify(resumable()[0] || null);
+    whenOnline().then(function (t) {
       ui('setOnlineStatus', A.online);
-      if (A.screen === 'menu' && JSON.stringify(resumeInfo()) !== A.menuResumeKey) showMenu();
-      if (ok) N.watchOpenGames(function (list) { A.openGames = list; ui('setOpenGames', list); });
+      // the resumable set may differ now that availability is known; refresh the menu only if it is showing
+      var scr = uiScreen();
+      if (!A.ad && A.screen === 'menu' && (scr === null || scr === 'menu') && JSON.stringify(resumable()[0] || null) !== before) showMenu();
+      if (t && typeof t.api.watchOpenGames === 'function') {
+        try {
+          A.unwatch = t.api.watchOpenGames(function (list) { A.openGames = Array.isArray(list) ? list.filter(isObj) : []; ui('setOpenGames', A.openGames); });
+        } catch (e) { logErr('watchOpenGames failed', e); }
+      }
     });
   }
 
@@ -690,14 +764,18 @@
     boot: boot,
     handlers: handlers,
     info: function () {
-      return { mode: A.mode, screen: A.screen, code: A.code, seq: A.state ? A.state.seq : null, phase: A.state ? A.state.phase : null,
-        myPid: A.myPid, hostGone: A.hostGone, connection: A.connection, online: A.online, seats: A.seats.length, started: A.started };
+      var ad = A.ad, st = ad ? ad.state() : null, inf = ad ? ad.info() : null;
+      return { mode: ad ? ad.kind : null, screen: A.screen, code: ad ? (ad.code || null) : null, seq: st ? st.seq : null,
+        phase: st ? st.phase : null, controllable: ad ? ad.controllable() : [], connection: inf ? inf.connection : 'ok',
+        online: A.online, started: !!st, autoPlayAt: inf ? inf.autoPlayAt : null, lobby: ad && !st ? ad.lobby() : null };
     },
-    state: function () { return A.state; },
-    setBotDelays: function (o) { if (isObj(o)) ['local', 'host', 'fast'].forEach(function (k) { if (typeof o[k] === 'number' && o[k] >= 0) delays[k] = o[k]; }); return delays; }
+    state: function () { return A.ad ? A.ad.state() : null; },
+    setTiming: function (o) { if (isObj(o)) Object.keys(timing).forEach(function (k) { if (typeof o[k] === 'number' && o[k] >= 0) timing[k] = o[k]; }); return timing; }
   };
 
-  if (typeof document !== 'undefined' && document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+    else boot();
+  }
   if (typeof module !== 'undefined' && module.exports) module.exports = CHI.App;
 })(typeof window !== 'undefined' ? window : globalThis);

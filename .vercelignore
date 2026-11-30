@@ -1,0 +1,6 @@
+tests/
+briefs/
+preview/
+.artifact
+.done-*
+*.log

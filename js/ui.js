@@ -1,4 +1,4 @@
-/* Windy City Tycoon — CHI.UI
+/* CHI.UI — the game's whole user interface (title text always comes from CHI.DATA.TITLE)
    Every pixel and every click. Reads CHI.DATA and the read-only CHI.Engine helpers.
    Never calls Engine.applyAction: user intent leaves through handlers.onAction(pid, action).
    All dynamic text (player names come from network peers) is written with textContent;
@@ -23,16 +23,19 @@
   var GROUP_ORDER = ['brown', 'lblue', 'pink', 'orange', 'red', 'yellow', 'green', 'dblue', 'rail', 'util'];
   var BOT_NAMES = ['Maya', 'Joe', 'Rosa', 'Dev', 'Ines', 'Walt', 'Tasha', 'Marco'];
   var INK = '#0c2233', CITY_BLUE = '#41B6E6', CITY_RED = '#E4002B';
+  var ONLINE_HOST = 'chicago-opoly.vercel.app';           // where the online-capable copy of the game is served
   var LINE_COLORS = { 5: '#0c2233', 15: '#e4002b', 25: '#1d8fd6', 35: '#8a6a2f' };
-  var SOFT = { Andersonville: 'Anderson­ville', Streeterville: 'Streeter­ville', Wrigleyville: 'Wrigley­ville',
+  var SOFT = { Andersonville: 'Ander­son­ville', Streeterville: 'Streeter­ville', Wrigleyville: 'Wrigley­ville',
     Ravenswood: 'Ravens­wood', Neighborhood: 'Neighbor­hood', Millennium: 'Millen­nium', Magnificent: 'Magnif­icent' };
 
   // The game title lives in exactly one place: CHI.DATA.TITLE.
   function TITLE() { return String((CHI.DATA && CHI.DATA.TITLE) || ''); }
-  function titleParts() {
-    var words = TITLE().trim().split(/\s+/).filter(Boolean);
-    if (words.length < 2) return { main: words.join(' '), accent: '' };
-    return { main: words.slice(0, -1).join(' '), accent: words[words.length - 1] };
+  function titleParts() {                 // 'Two Word Title' -> Two Word / Title;  'Chicago-opoly' -> Chicago- / opoly
+    var t = TITLE().trim(), words = t.split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return { main: words.slice(0, -1).join(' '), accent: words[words.length - 1] };
+    var k = t.lastIndexOf('-');
+    if (k > 0 && k < t.length - 1) return { main: t.slice(0, k + 1), accent: t.slice(k + 1) };
+    return { main: t, accent: '' };
   }
   try { if (TITLE()) doc.title = TITLE(); } catch (e) { /* ignore */ }
 
@@ -108,8 +111,16 @@
     return c;
   }
   function onColor(hex) { return contrast(hex, '#ffffff') >= contrast(hex, INK) ? '#ffffff' : INK; }
-  function isDark() { return doc.documentElement.getAttribute('data-theme') === 'dark'; }
-  function nameColor(hex) { return legible(hex, isDark() ? '#11293d' : '#ffffff'); }
+  // Page theme: data-theme on <html> wins; without it the system preference applies (same rule as style.css).
+  // The board itself always stays light; this only matters for text drawn on sidebar/modal surfaces.
+  var mqDark = root.matchMedia ? root.matchMedia('(prefers-color-scheme: dark)') : null;
+  function isDark() {
+    var t = doc.documentElement.getAttribute('data-theme');
+    if (t === 'dark') return true;
+    if (t === 'light') return false;
+    return !!(mqDark && mqDark.matches);
+  }
+  function nameColor(hex) { return legible(hex, isDark() ? '#0f2539' : '#ffffff'); }
   function safeColor(c) { return /^#[0-9a-f]{3,8}$/i.test(String(c || '')) ? c : INK; }
 
   // ------------------------------------------------------------------ icons (static SVG)
@@ -153,7 +164,10 @@
     wifi: S24 + '<path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.3" r=".6" fill="currentColor"/></svg>',
     star: '<svg viewBox="0 0 24 24"><polygon points="' + star6(12, 12, 11, 4.6) + '" fill="currentColor"/></svg>',
     keyboard: S24 + '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>',
-    eye: S24 + '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>'
+    eye: S24 + '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+    sound: S24 + '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>',
+    mute: S24 + '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>',
+    timer: S24 + '<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/></svg>'
   };
 
   // ---------------------------------------------------------------- board glyphs (multi-colour)
@@ -279,7 +293,7 @@
     var st = [];
     for (var i = 0; i < 70; i++) st.push('<circle cx="' + (R() * 1600).toFixed(0) + '" cy="' + (R() * 620).toFixed(0) + '" r="' + (R() * 1.4 + 0.5).toFixed(1) + '"/>');
     o.push('<g class="sk-stars">' + st.join('') + '</g>');
-    o.push('<circle class="sk-sun-glow" cx="1290" cy="330" r="120"/><circle class="sk-sun" cx="1290" cy="330" r="62"/>');
+    o.push('<circle class="sk-sun-glow" cx="985" cy="205" r="112"/><circle class="sk-sun" cx="985" cy="205" r="58"/>');
     // wind gusts (it is the Windy City, after all)
     o.push('<g class="sk-gust" transform="translate(0 190)" fill="none" stroke-linecap="round">' +
       '<path d="M90 120h260a34 34 0 1 0-34-34" stroke-width="7"/><path d="M170 160h330" stroke-width="7"/>' +
@@ -391,6 +405,124 @@
     return o.join('');
   }
 
+  // ================================================================== SOUND (synthesized WebAudio, no files)
+  // The AudioContext is only created or resumed inside user-gesture handlers (pointerdown / keydown / the
+  // mute toggle). Every call is wrapped: missing or blocked audio silently does nothing.
+  var SFX = (function () {
+    var ac = null, out = null, noiseBuf = null, lastAt = {};
+    var muted = store.get('wct.mute') === true;
+    function AC() { return root.AudioContext || root.webkitAudioContext || null; }
+    function unlock() {
+      if (muted || !AC()) return;
+      try {
+        if (!ac) {
+          var C = AC();
+          ac = new C();
+          out = ac.createGain();
+          out.gain.value = 0.24;                        // modest master volume
+          var comp = ac.createDynamicsCompressor ? ac.createDynamicsCompressor() : null;
+          if (comp) { out.connect(comp); comp.connect(ac.destination); } else out.connect(ac.destination);
+        }
+        if (ac.state === 'suspended' && ac.resume) { var pr = ac.resume(); if (pr && pr.catch) pr.catch(function () { /* blocked */ }); }
+      } catch (e) { ac = null; out = null; }
+    }
+    function live() { return !muted && !!ac && !!out && ac.state === 'running'; }
+    function env(g, t, a, peak, d) {
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + a);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+    }
+    function tone(type, f0, t, a, d, peak, f1) {
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, t);
+      if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + a + d);
+      env(g, t, a, peak, d);
+      o.connect(g); g.connect(out);
+      o.start(t); o.stop(t + a + d + 0.05);
+    }
+    function noise(t, d, peak, type, freq, q) {
+      if (!noiseBuf) {
+        noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.6), ac.sampleRate);
+        var ch = noiseBuf.getChannelData(0);
+        for (var i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+      }
+      var src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+      src.buffer = noiseBuf;
+      f.type = type || 'bandpass'; f.frequency.setValueAtTime(freq || 2000, t); f.Q.value = q || 1;
+      env(g, t, 0.003, peak, d);
+      src.connect(f); f.connect(g); g.connect(out);
+      src.start(t, Math.random() * 0.35); src.stop(t + d + 0.06);
+      return f;
+    }
+    var FX = {
+      dice: function (t) {                                // rattle in the cup, then two clacks on the table
+        for (var i = 0; i < 8; i++) {
+          var at = t + i * 0.052 + Math.random() * 0.025, k = 1 - i / 10;
+          noise(at, 0.03, 0.42 * k, 'bandpass', 2300 + Math.random() * 2000, 2.4);
+          tone('triangle', 800 + Math.random() * 700, at, 0.002, 0.025, 0.05 * k);
+        }
+        noise(t + 0.5, 0.05, 0.34, 'bandpass', 1700, 3); tone('triangle', 420, t + 0.5, 0.002, 0.05, 0.08, 300);
+        noise(t + 0.57, 0.04, 0.22, 'bandpass', 2100, 3);
+      },
+      hop: function (t) { tone('sine', 1350 + Math.random() * 260, t, 0.002, 0.035, 0.06); },
+      cashIn: function (t) { tone('triangle', 1046.5, t, 0.004, 0.08, 0.2); tone('triangle', 1568, t + 0.07, 0.004, 0.24, 0.18); tone('sine', 3136, t + 0.07, 0.002, 0.14, 0.04); },
+      cashOut: function (t) { tone('triangle', 784, t, 0.004, 0.08, 0.16); tone('triangle', 523.25, t + 0.08, 0.004, 0.2, 0.14); },
+      card: function (t) {
+        var f = noise(t, 0.13, 0.26, 'highpass', 900, 0.7);
+        f.frequency.exponentialRampToValueAtTime(5600, t + 0.13);
+        tone('sine', 520, t + 0.07, 0.005, 0.09, 0.04, 900);
+      },
+      jail: function (t) {                                // iron door: inharmonic partials + thud
+        [196, 311, 467, 683, 941].forEach(function (f, k) { tone(k % 2 ? 'square' : 'triangle', f, t, 0.002, 0.36 - k * 0.045, 0.075 - k * 0.011); });
+        noise(t, 0.07, 0.3, 'bandpass', 900, 1.2);
+        tone('triangle', 140, t + 0.15, 0.002, 0.3, 0.12, 110);
+      },
+      build: function (t) { for (var k = 0; k < 2; k++) { var at = t + k * 0.15; tone('sine', 200, at, 0.002, 0.09, 0.3, 70); noise(at, 0.028, 0.26, 'bandpass', 3200, 2); } },
+      gavel: function (t) { for (var k = 0; k < 2; k++) { var at = t + k * 0.17; tone('triangle', 330, at, 0.002, 0.07, 0.28, 170); noise(at, 0.04, 0.32, 'bandpass', 1300, 4); } },
+      fanfare: function (t) {
+        [523.25, 659.25, 783.99, 1046.5].forEach(function (f, k) {
+          var at = t + k * 0.13, d = k === 3 ? 0.75 : 0.14;
+          tone('triangle', f, at, 0.01, d, 0.18); tone('square', f / 2, at, 0.01, d, 0.03);
+        });
+      },
+      blip: function (t) { tone('sine', 880, t, 0.004, 0.09, 0.12); tone('sine', 1320, t + 0.06, 0.004, 0.1, 0.08); }
+    };
+    function play(name, delayMs) {
+      if (!FX[name] || !live()) return;
+      try {
+        var t = ac.currentTime + 0.01 + (delayMs || 0) / 1000;
+        if (lastAt[name] && t - lastAt[name] < (name === 'hop' ? 0.03 : 0.09)) return;   // de-dupe bursts
+        lastAt[name] = t;
+        FX[name](t);
+      } catch (e) { /* sound must never break the game */ }
+    }
+    function setMuted(m) {
+      muted = !!m;
+      store.set('wct.mute', muted);
+      try {
+        if (!muted) { unlock(); setTimeout(function () { play('blip'); }, 40); }
+        else if (ac && ac.suspend) { var pr = ac.suspend(); if (pr && pr.catch) pr.catch(function () { /* ignore */ }); }
+      } catch (e) { /* ignore */ }
+    }
+    return { unlock: unlock, play: play, setMuted: setMuted, muted: function () { return muted; }, supported: function () { return !!AC(); } };
+  })();
+  function muteButton(extra) {
+    var b = h('button', { class: 'btn icon ghost mute-btn' + (extra ? ' ' + extra : ''), type: 'button',
+      onclick: function () { SFX.setMuted(!SFX.muted()); syncMuteButtons(); } });
+    paintMute(b);
+    return b;
+  }
+  function paintMute(b) {
+    var on = !SFX.muted();
+    clear(b);
+    b.appendChild(icon(on ? 'sound' : 'mute'));
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', 'Sound effects');
+    b.title = !SFX.supported() ? 'Sound isn’t available in this browser' : on ? 'Sound on — click to mute' : 'Sound off — click to turn on';
+  }
+  function syncMuteButtons() { [].forEach.call(doc.querySelectorAll('.mute-btn'), paintMute); }
+
   // ================================================================== UI state
   var G = {
     handlers: {}, inited: false, root: null, screen: null,
@@ -400,6 +532,57 @@
     stageKind: null, stage: null, card: null, gameOverFor: null, lastLogKey: '',
     lobbyInfo: null, lobbyRules: null, setup: null, connecting: null, tick: null, chatTab: 'log', chatSeen: 0
   };
+  // ------------------------------------------------------------------ read-only engine access
+  // The UI only ever calls the engine's pure query helpers (never applyAction). Every call is guarded so a
+  // missing or throwing helper degrades to a sensible default instead of blanking the page.
+  function ENG() { return CHI.Engine || null; }
+  function ecall(name, args, dflt) {
+    var e = ENG(), f = e && e[name];
+    if (typeof f !== 'function') return dflt;
+    try { var r = f.apply(e, args); return r === undefined ? dflt : r; } catch (err) { log('Engine.' + name + ' threw', err); return dflt; }
+  }
+  function playerOf(st, pid) {
+    var ps = (st && Array.isArray(st.players)) ? st.players : [];
+    for (var i = 0; i < ps.length; i++) if (ps[i] && ps[i].id === pid) return ps[i];
+    return null;
+  }
+  function curPlayer(st) { return (st && Array.isArray(st.players) && st.players[st.turn]) || null; }
+  var NO_PROP = { owner: null, houses: 0, mortgaged: false };
+  function propOf(st, idx) { return (st && st.props && st.props[idx]) || NO_PROP; }
+  function mustAct(st) {
+    if (!st || st.phase === 'gameOver') return null;
+    var r = ecall('whoMustAct', [st], undefined);
+    if (r !== undefined) return r;
+    if (st.trade) return st.trade.to;
+    if (st.phase === 'auction' && st.auction) return st.auction.bidders[st.auction.cur] || null;
+    if (st.phase === 'debt' && st.debt) return st.debt.pid;
+    var c = curPlayer(st); return c ? c.id : null;
+  }
+  // legal() is the most expensive query (it probes possible trades), and one render asks it several times
+  // for the same immutable state, so it is memoised per state object.
+  var legalMemo = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function legal(st, pid) {
+    if (!st || !pid) return [];
+    var box = legalMemo && legalMemo.get(st);
+    if (box && Object.prototype.hasOwnProperty.call(box, pid)) return box[pid];
+    var r = ecall('legal', [st, pid], []);
+    r = Array.isArray(r) ? r : [];
+    if (legalMemo) { if (!box) { box = {}; legalMemo.set(st, box); } box[pid] = r; }
+    return r;
+  }
+  function netWorth(st, pid) {
+    var r = ecall('netWorth', [st, pid], null);
+    if (typeof r === 'number') return r;
+    var p = playerOf(st, pid); if (!p) return 0;
+    var w = p.cash || 0;
+    (DATA.OWNABLE || []).forEach(function (i) {
+      var pr = propOf(st, i), s = SPACES[i]; if (pr.owner !== pid || !s) return;
+      w += pr.mortgaged ? s.price / 2 : s.price;
+      w += (pr.houses || 0) * (((GROUPS[s.group] || {}).houseCost) || 0);
+    });
+    return w;
+  }
+
   function H(name) { var f = G.handlers && G.handlers[name]; return typeof f === 'function' ? f : null; }
   function fire(name) {
     var f = H(name), args = [].slice.call(arguments, 1);
@@ -424,11 +607,13 @@
     G.tip = h('div', { class: 'tip', 'aria-hidden': 'true' });
     [G.connBanner, G.modalRoot, G.toastBox, G.tip].forEach(function (n) { doc.body.appendChild(n); });
     doc.addEventListener('keydown', onKey);
-    root.addEventListener('resize', function () { hideTip(); });
-    if (root.MutationObserver) {
-      new root.MutationObserver(function () { if (G.screen === 'game' && G.state) guard('theme', function () { renderSidebar(G.state, G.ctx); }); })
-        .observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    }
+    doc.addEventListener('pointerdown', SFX.unlock, true);          // audio may only start from a user gesture
+    doc.addEventListener('keydown', SFX.unlock, true);
+    root.addEventListener('resize', function () { hideTip(); fitNamesSoon(150); });
+    try { if (doc.fonts && doc.fonts.addEventListener) doc.fonts.addEventListener('loadingdone', function () { fitNamesSoon(50); }); } catch (e) { /* ignore */ }
+    var onTheme = function () { if (G.screen === 'game' && G.state) guard('theme', function () { G.lastLogKey = ''; renderSidebar(G.state, G.ctx); }); };
+    if (root.MutationObserver) new root.MutationObserver(onTheme).observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    if (mqDark) { try { mqDark.addEventListener('change', onTheme); } catch (e) { try { mqDark.addListener(onTheme); } catch (e2) { /* ignore */ } } }
   }
   function setScreen(name, el) {
     closeAllModals(); hideTip(); setHostGone(false);
@@ -450,6 +635,7 @@
     ensureRoot();
     opts = opts || {};
     G.canResume = !!opts.canResume;
+    G.resume = (opts.resume && typeof opts.resume === 'object') ? opts.resume : null;
     if (opts.online) G.online = opts.online;
     if (Array.isArray(opts.openGames)) G.openGames = opts.openGames;
     G.connecting = null;
@@ -476,7 +662,11 @@
       h('p', { class: 'tagline sub', text: 'The classic property-trading board game, played across Chicago’s neighborhoods — with friends on this screen, online, or against the computer.' }));
     var card = h('nav', { class: 'menu-card', 'aria-label': 'Main menu' });
     card.appendChild(h('button', { class: 'btn primary xl', type: 'button', onclick: openSetup }, icon('users'), 'New local game'));
-    if (G.canResume) card.appendChild(h('button', { class: 'btn secondary xl', type: 'button', onclick: function () { fire('onResume'); } }, icon('rounds'), 'Resume saved game'));
+    if (G.canResume) {
+      var rl = G.resume && G.resume.label ? String(G.resume.label) : '';
+      card.appendChild(h('button', { class: 'btn secondary xl resume-btn', type: 'button', onclick: function () { fire('onResume'); } }, icon('rounds'),
+        h('span', { class: 'btn-stack' }, h('span', { text: 'Resume saved game' }), rl ? h('span', { class: 'btn-sub', text: rl }) : null)));
+    }
     card.appendChild(h('div', { class: 'menu-sep' }, h('span', { text: 'Play online' })));
     G.el.hostBtn = h('button', { class: 'btn secondary xl', type: 'button', onclick: function () { openProfile('host'); } }, icon('wifi'), 'Host online game');
     card.appendChild(G.el.hostBtn);
@@ -489,7 +679,8 @@
     card.appendChild(G.el.onlineNote);
     G.el.openList = h('div', { class: 'open-games' });
     card.appendChild(G.el.openList);
-    card.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: showHowTo }, icon('help'), 'How to play'));
+    card.appendChild(h('div', { class: 'menu-foot' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: showHowTo }, icon('help'), 'How to play'), muteButton()));
     scr.appendChild(h('div', { class: 'menu-wrap' }, brand, card));
     return scr;
   }
@@ -509,8 +700,12 @@
     var note = G.el.onlineNote;
     clear(note);
     note.className = 'online-note ' + st;
-    if (st === 'unavailable') { note.appendChild(icon('lock')); note.appendChild(h('span', { text: 'Online play needs you to be signed in to Claude and invited to this page.' })); }
-    else if (st === 'checking') { note.appendChild(h('span', { class: 'spinner', 'aria-hidden': 'true' })); note.appendChild(h('span', { text: 'Checking whether online play is available…' })); }
+    if (st === 'unavailable') {
+      note.appendChild(icon('lock'));
+      note.appendChild(h('span', null, 'Online play isn’t available on this copy of the game — play it at ',
+        h('a', { href: 'https://' + ONLINE_HOST, target: '_blank', rel: 'noopener noreferrer', text: ONLINE_HOST }), '.'));
+    }
+    else if (st === 'checking') { note.appendChild(h('span', { class: 'spinner', 'aria-hidden': 'true' })); note.appendChild(h('span', { text: 'Connecting to the game server…' })); }
     else note.appendChild(h('span', { text: 'Host a room and share its code, or join a friend’s game.' }));
   }
   function renderOpenGames() {
@@ -659,7 +854,7 @@
     clear(G.el.setupRules);
     G.el.setupRules.appendChild(rulesEditor(G.setup.rules, function (r) {
       var key = doc.activeElement && doc.activeElement.getAttribute('data-fk');
-      G.setup.rules = r; renderSetupRules(key);
+      G.setup.rules = r; renderSetupRules(key); setupHint();
     }, false));
     refocus(G.el.setupRules, fk);
   }
@@ -673,9 +868,13 @@
         renderSeats('add-seat');
       } }, icon('plus'), h('span', { text: 'Add a seat' })));
     }
-    var humans = seats.filter(function (s) { return !s.isBot; }).length;
-    G.el.setupHint.textContent = seats.length + ' players · ' + (humans ? plural(humans, 'human') : 'computer only — sit back and watch') + ' · ' + rulesSummary(G.setup.rules);
+    setupHint();
     refocus(grid, fk);
+  }
+  function setupHint() {
+    if (!G.el.setupHint || !G.setup) return;
+    var seats = G.setup.seats, humans = seats.filter(function (s) { return !s.isBot; }).length;
+    G.el.setupHint.textContent = seats.length + ' players · ' + (humans ? plural(humans, 'human') : 'computer only — sit back and watch') + ' · ' + rulesSummary(G.setup.rules);
   }
   function seatCard(seat, i) {
     var seats = G.setup.seats;
@@ -723,7 +922,7 @@
 
   // ================================================================== ONLINE PROFILE
   function openProfile(mode, code) {
-    if (G.online !== 'available') { toast('Online play is not available on this page.', 'info'); return; }
+    if (G.online !== 'available') { toast(G.online === 'checking' ? 'Still connecting to the game server…' : 'Online play isn’t available on this copy of the game.', 'info'); return; }
     var prof = loadProfile();
     if (!prof.name) prof.name = '';
     var scr = h('section', { class: 'screen profile-screen' });
@@ -771,7 +970,7 @@
   function showLobby(info) {
     ensureRoot();
     info = info || {};
-    if (G.screen !== 'lobby') { setScreen('lobby', buildLobby()); G.lobbyRules = null; }
+    if (G.screen !== 'lobby') { setScreen('lobby', buildLobby()); G.lobbyRules = null; G.lobbyEcho = []; }
     G.lobbyInfo = info;
     guard('lobby', function () { updateLobby(info); });
   }
@@ -790,7 +989,7 @@
     G.el.lbChat = h('ol', { class: 'chat-lines', 'aria-live': 'polite' });
     var chatIn = chatInput();
     var chatCard = h('div', { class: 'card chat-card' }, h('h2', { class: 'sec-h', text: 'Table talk' }), G.el.lbChat, chatIn);
-    scr.appendChild(h('div', { class: 'lobby-body' }, h('div', { class: 'lb-col' }, codeCard, rulesCard), h('div', { class: 'lb-col' }, seatsCard, chatCard)));
+    scr.appendChild(h('div', { class: 'lobby-body' }, h('div', { class: 'lb-col' }, codeCard, rulesCard), h('div', { class: 'lb-col' }, seatsCard), h('div', { class: 'lb-col lb-chat' }, chatCard)));
     return scr;
   }
   function copyCode() {
@@ -845,8 +1044,11 @@
     }, !info.isHost));
     refocus(G.el.lbRules, key);
     // chat (optional: info.chat = [{name|pid|seat, text}])
-    renderChatLines(G.el.lbChat, Array.isArray(info.chat) ? info.chat : [], function (line) {
-      if (line.name) return { name: String(line.name), color: line.color };
+    renderChatLines(G.el.lbChat, Array.isArray(info.chat) ? info.chat : (G.lobbyEcho || []), function (line) {
+      if (line.name) {
+        var byName = line.color ? null : seats.filter(function (x) { return x && String(x.name) === String(line.name); })[0];
+        return { name: String(line.name), color: line.color || (byName && byName.color) };
+      }
       var s = seats.filter(function (x) { return (line.seat !== undefined && x.seat === line.seat) || (line.pid && x.pid === line.pid); })[0];
       return s ? { name: String(s.name), color: s.color } : { name: 'Player', color: INK };
     });
@@ -857,7 +1059,14 @@
     function send() {
       var t = input.value.trim().slice(0, 80);
       if (!t) return;
-      if (fire('onSay', t)) input.value = '';
+      if (fire('onSay', t)) {
+        input.value = '';
+        if (G.screen === 'lobby' && G.lobbyInfo && !Array.isArray(G.lobbyInfo.chat)) {
+          var me = (G.lobbyInfo.seats || []).filter(function (x) { return x && x.you; })[0];
+          (G.lobbyEcho = G.lobbyEcho || []).push({ name: me ? String(me.name) : 'You', color: me ? me.color : INK, text: t });
+          guard('lobby', function () { updateLobby(G.lobbyInfo); });
+        }
+      }
     }
     return h('div', { class: 'chat-in' }, input, h('button', { class: 'btn secondary icon', type: 'button', 'aria-label': 'Send', title: 'Send', onclick: send }, icon('send')));
   }
@@ -955,6 +1164,26 @@
     if (s.type === 'chance' || s.type === 'chest') return DECK_NAMES[s.type] + ' card';
     return s.name;
   }
+  // Every name must fit its space without a mid-word break. The soft hyphens in SOFT handle the long names;
+  // if a font fallback or a renamed street still doesn't fit, tighten the tracking and then scale the type
+  // down (CSS keeps it at 11px or more). Runs after fonts load and on resize.
+  function fitNames() {
+    if (G.screen !== 'game' || !G.el.spaces) return;
+    G.el.spaces.forEach(function (sp) {
+      var nm = sp.querySelector('.nm');
+      if (!nm) return;
+      nm.classList.remove('squeeze');
+      nm.style.removeProperty('--fit');
+      nm.style.overflowWrap = 'normal';
+      if (nm.scrollWidth > nm.clientWidth + 0.5) {
+        nm.classList.add('squeeze');
+        for (var f = 0.95; f > 0.79 && nm.scrollWidth > nm.clientWidth + 0.5; f -= 0.05) nm.style.setProperty('--fit', f.toFixed(2));
+      }
+      nm.style.overflowWrap = '';
+    });
+  }
+  var fitTimer = null;
+  function fitNamesSoon(ms) { if (fitTimer) clearTimeout(fitTimer); fitTimer = setTimeout(function () { fitTimer = null; guard('fit', fitNames); }, ms || 0); }
   function buildBoard() {
     var board = h('div', { class: 'board', role: 'group', 'aria-label': 'Game board. Use the arrow keys to move between spaces and Enter for details.' });
     var grid = h('div', { class: 'board-grid' });
@@ -1029,16 +1258,15 @@
   function buildCorner(i, s) {
     var c = h('div', { class: 'cn cn-' + s.type });
     if (s.type === 'go') {
-      c.appendChild(h('div', { class: 'cn-rot' }, h('span', { class: 'go-small', text: 'Collect ' + money(RULES.goSalary || 200) }), h('span', { class: 'go-big', text: 'GO' }), h('span', { class: 'go-small', text: 'as you pass' })));
+      c.appendChild(h('div', { class: 'cn-rot' }, h('span', { class: 'go-small', text: 'Collect ' + money(RULES.goSalary || 200) }), h('span', { class: 'go-big', text: 'GO' })));
       c.appendChild(h('div', { class: 'go-arrow', html: GLYPH.arrow }));
     } else if (s.type === 'jail') {
       c.appendChild(h('div', { class: 'jail-cell' }, h('div', { class: 'jail-bars' }), h('span', { class: 'jail-lbl', text: 'In jail' })));
       c.appendChild(h('span', { class: 'jv jv-l', text: 'Just' }));
       c.appendChild(h('span', { class: 'jv jv-b', text: 'Visiting' }));
     } else if (s.type === 'parking') {
-      c.appendChild(h('div', { class: 'cn-rot' }, h('span', { class: 'cn-txt', text: 'Free' }), h('div', { class: 'cn-gl', html: GLYPH.car }), h('span', { class: 'cn-txt', text: 'Parking' })));
       G.el.pot = h('div', { class: 'pot', hidden: true, title: 'Free Parking jackpot' }, h('span', { class: 'pot-k', text: 'Jackpot' }), G.el.potAmt = h('span', { class: 'pot-v' }));
-      c.appendChild(G.el.pot);
+      c.appendChild(h('div', { class: 'cn-rot' }, h('span', { class: 'cn-txt', text: 'Free' }), h('div', { class: 'cn-gl', html: GLYPH.car }), G.el.pot, h('span', { class: 'cn-txt', text: 'Parking' })));
     } else if (s.type === 'gotojail') {
       c.appendChild(h('div', { class: 'cn-rot' }, h('span', { class: 'cn-txt', text: 'Go to' }), h('div', { class: 'cn-gl', html: GLYPH.beacon }), h('span', { class: 'cn-txt', text: 'Jail' })));
     }
@@ -1048,7 +1276,7 @@
   // ---------------------------------------------------------------- centre: flag field, title, dice, decks
   var PIPS = { 1: [5], 2: [3, 7], 3: [3, 5, 7], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] };
   var FACE_ROT = { 1: [0, 0], 2: [-90, 0], 3: [0, -90], 4: [0, 90], 5: [90, 0], 6: [0, 180] };
-  var TILT = 'rotateX(-22deg) rotateY(28deg) ';
+  var TILT = 'rotateX(-17deg) rotateY(21deg) ';
   function buildCenter() {
     var tp = titleParts(), len = (tp.main + ' ' + tp.accent).trim().length;
     var c = h('div', { class: 'center' });
@@ -1089,6 +1317,13 @@
     die.style.transition = 'none';
     die.style.transform = TILT + 'rotateX(' + r[0] + 'deg) rotateY(' + r[1] + 'deg)';
     wrap.setAttribute('data-v', String(v));
+    markFront(wrap, v);
+  }
+  // the face showing the rolled number is drawn at full strength; the two side faces are dimmed so the
+  // dice read unambiguously (FACE_ROT[v] turns face .f<v> toward the viewer)
+  function markFront(wrap, v) {
+    [].forEach.call(wrap.querySelectorAll('.face'), function (f) { f.classList.toggle('front', f.classList.contains('f' + v)); });
+    wrap.classList.remove('spin');
   }
   function showDiceStatic(d) {
     if (!G.el.dice) return;
@@ -1111,6 +1346,7 @@
     if (!G.el.dice || !d || d.length !== 2) return Promise.resolve();
     var wraps = G.el.dice.querySelectorAll('.die-wrap');
     G.el.dice.classList.remove('idle');
+    if (mode !== 'skip') SFX.play('dice');
     if (mode === 'skip' || reduced()) { setDie(wraps[0], d[0]); setDie(wraps[1], d[1]); noteDice(d); return Promise.resolve(); }
     var dur = mode === 'fast' ? 360 : 620;
     G.el.diceNote.textContent = '';
@@ -1124,9 +1360,10 @@
       die.style.transform = TILT + 'rotateX(' + r[0] + 'deg) rotateY(' + r[1] + 'deg)';
       wrap.setAttribute('data-v', String(d[k]));
       wrap.style.setProperty('--roll', dur + 'ms');
+      wrap.classList.add('spin');
       wrap.classList.remove('rolling'); void wrap.offsetWidth; wrap.classList.add('rolling');
     });
-    return wait(dur + 30).then(function () { [0, 1].forEach(function (k) { wraps[k].classList.remove('rolling'); }); noteDice(d); });
+    return wait(dur + 30).then(function () { [0, 1].forEach(function (k) { wraps[k].classList.remove('rolling'); markFront(wraps[k], d[k]); }); noteDice(d); });
   }
 
   // ---------------------------------------------------------------- dynamic board state
@@ -1156,9 +1393,15 @@
     }
     // jackpot on the Free Parking corner
     if (G.el.pot) {
-      var on = !!(st.options && st.options.freeParking);
+      var on = !!(st.options && st.options.freeParking), amt = money(st.pot || 0);
       G.el.pot.hidden = !on;
-      if (on) G.el.potAmt.textContent = money(st.pot || 0);
+      var corner = G.el.pot.closest('.cn');
+      if (corner) corner.classList.toggle('has-pot', on);
+      if (on && G.el.potAmt.textContent !== amt) {
+        var grew = G.el.potAmt.textContent && (st.pot || 0) > 0;
+        G.el.potAmt.textContent = amt;
+        if (grew && !reduced()) { G.el.pot.classList.remove('bump'); void G.el.pot.offsetWidth; G.el.pot.classList.add('bump'); }
+      }
       G.el.pot.classList.toggle('empty', !(st.pot > 0));
     }
   }
@@ -1247,6 +1490,7 @@
         el.style.left = xy.x.toFixed(3) + '%';
         el.style.top = xy.y.toFixed(3) + '%';
         hop(el, stepMs);
+        SFX.play('hop');
         setTimeout(step, stepMs);
       }
       step();
@@ -1257,15 +1501,21 @@
   function buildSidebar() {
     var side = h('aside', { class: 'side', 'aria-label': 'Game controls' });
     G.el.headChips = h('div', { class: 'head-chips' });
-    G.el.headBtns = h('div', { class: 'head-btns' });
+    G.el.endBtn = h('button', { class: 'btn ghost sm', type: 'button', title: 'End the game now — richest player wins', 'aria-label': 'End game', onclick: askEndGame, hidden: true },
+      icon('flag'), h('span', { class: 'lbl', text: 'End game' }));
+    G.el.headBtns = h('div', { class: 'head-btns' },
+      h('button', { class: 'btn icon ghost', type: 'button', title: 'How to play', 'aria-label': 'How to play', onclick: showHowTo }, icon('help')),
+      muteButton(), G.el.endBtn,
+      h('button', { class: 'btn ghost sm', type: 'button', title: 'Leave the game', 'aria-label': 'Leave', onclick: askLeave }, icon('leave'), h('span', { class: 'lbl', text: 'Leave' })));
     side.appendChild(h('div', { class: 'card side-head' },
       h('div', { class: 'head-top' }, h('div', { class: 'brand-mini' }, h('span', { class: 'bm-star', html: GLYPH.redstar }), h('span', { class: 'bm-t', text: TITLE() })), G.el.headBtns),
       G.el.headChips));
     G.el.banner = h('div', { class: 'banner', 'aria-live': 'polite' });
+    G.el.auto = h('p', { class: 'autoplay', role: 'status', hidden: true });
     G.el.actions = h('div', { class: 'actions' });
     G.el.subActions = h('div', { class: 'sub-actions' });
-    side.appendChild(h('section', { class: 'card turn-card', 'aria-label': 'Turn' }, G.el.banner, G.el.actions, G.el.subActions));
-    G.el.plist = h('div', { class: 'plist', role: 'list' });
+    side.appendChild(h('section', { class: 'card turn-card', 'aria-label': 'Turn' }, G.el.banner, G.el.auto, G.el.actions, G.el.subActions));
+    G.el.plist = h('div', { class: 'plist' });
     side.appendChild(h('section', { class: 'card players-card', 'aria-label': 'Players' }, G.el.plist));
     G.el.logTabs = h('div', { class: 'log-tabs' });
     G.el.log = h('ol', { class: 'log', 'aria-label': 'Game log' });
@@ -1321,11 +1571,7 @@
     guard('log', function () { renderLog(st, ctx); });
   }
   function renderHead(st, ctx) {
-    var btns = G.el.headBtns;
-    clear(btns);
-    btns.appendChild(h('button', { class: 'btn icon ghost', type: 'button', title: 'How to play', 'aria-label': 'How to play', onclick: showHowTo }, icon('help')));
-    if (ctx.canEndGame && st.phase !== 'gameOver') btns.appendChild(h('button', { class: 'btn ghost sm', type: 'button', title: 'End the game now — richest player wins', onclick: askEndGame }, icon('flag'), 'End game'));
-    btns.appendChild(h('button', { class: 'btn ghost sm', type: 'button', onclick: askLeave }, icon('leave'), 'Leave'));
+    if (G.el.endBtn) G.el.endBtn.hidden = !(ctx.canEndGame && st.phase !== 'gameOver');
     var chips = G.el.headChips;
     clear(chips);
     var o = st.options || {};
@@ -1339,6 +1585,7 @@
     }
     if (o.freeParking) chips.appendChild(h('span', { class: 'chip pot-chip', title: 'Free Parking jackpot' }, icon('coin'), h('span', { text: 'Jackpot ' + money(st.pot || 0) })));
     if (ctx.mode && ctx.mode !== 'local') {
+      if (ctx.spectator) chips.appendChild(h('span', { class: 'chip', title: 'You joined after the game started' }, icon('eye'), h('span', { text: 'Watching' })));
       if (ctx.code) chips.appendChild(h('button', { class: 'chip code-chip', type: 'button', title: 'Copy room code', onclick: copyCode }, h('span', { text: 'Room ' + String(ctx.code) }), icon('copy')));
       var cs = ctx.connection || 'ok';
       chips.appendChild(h('span', { class: 'chip conn ' + cs }, h('span', { class: 'conn-dot ' + (cs === 'ok' ? 'on' : cs === 'lost' ? 'off' : 'mid') }),
@@ -1354,6 +1601,24 @@
     G.el.timerTxt.textContent = left > 0 ? (m + ':' + (s < 10 ? '0' : '') + s + ' left') : (G.state.phase === 'gameOver' ? 'Time’s up' : 'Time’s up — last turn');
     G.el.timer.classList.toggle('low', left > 0 && left <= 120);
     G.el.timer.classList.toggle('out', left <= 0);
+  }
+  var AUTO_SHOW_S = 20;
+  function tickAuto() {
+    var el = G.el.auto;
+    if (!el) return;
+    var st = G.state, at = G.ctx && G.ctx.autoPlayAt;
+    var left = (typeof at === 'number') ? Math.ceil((at - Date.now()) / 1000) : null;
+    if (!st || st.phase === 'gameOver' || left === null || left > AUTO_SHOW_S) { el.hidden = true; return; }
+    var actor = mustAct(st), mine = isCtl(actor), who = pname(st, actor), n = Math.max(0, left);
+    var txt = mine ? (n > 0 ? 'Auto-play in ' + n + ' s — make your move' : 'Auto-playing your move…')
+      : (n > 0 ? who + '’s move auto-plays in ' + n + ' s' : 'Auto-playing ' + who + '’s move…');
+    var cls = 'autoplay ' + (mine ? 'mine' : 'theirs') + (mine && n <= 5 ? ' urgent' : '');
+    if (el.className !== cls) el.className = cls;
+    if (el.getAttribute('data-t') !== txt) {
+      el.setAttribute('data-t', txt);
+      clear(el); el.appendChild(icon('timer')); el.appendChild(h('span', { text: txt }));
+    }
+    el.hidden = false;
   }
   function renderBanner(st) {
     var b = G.el.banner;
@@ -1372,15 +1637,16 @@
     b.style.setProperty('--pc', safeColor(cur.color));
     b.appendChild(tokenDisc(cur.token, cur.color, 'md'));
     var title = h('div', { class: 'banner-title' }, h('span', { class: 'bn-name', style: { color: nameColor(cur.color) }, text: cur.name }), h('span', { text: '’s turn' }));
-    var sub = decisionText(st, ctl);
+    var sub = decisionText(st, ctl), lead = null;
     var subEl = h('div', { class: 'banner-sub' });
-    if (ctl && humansHere() > 1) subEl.appendChild(h('b', { class: 'who', style: { color: nameColor(ap.color) }, text: ap.name + ' — ' }));
-    else if (ctl && actor !== cur.id) subEl.appendChild(h('b', { class: 'who', text: 'You — ' }));
+    if (ctl && humansHere() > 1) lead = h('b', { class: 'who', style: { color: nameColor(ap.color) }, text: ap.name + ' — ' });
+    else if (ctl && actor !== cur.id) lead = h('b', { class: 'who', text: 'You — ' });
+    if (lead) { subEl.appendChild(lead); sub = sub.charAt(0).toLowerCase() + sub.slice(1); }      // "Maya — your bid for …"
     subEl.appendChild(doc.createTextNode(sub));
     b.appendChild(h('div', { class: 'banner-txt' }, title, subEl));
   }
   function actBtn(label, cls, key, fn, ico, extra) {
-    var b = h('button', { class: 'btn act ' + cls, type: 'button', title: extra && extra.title, onclick: function () { if (G.busy || G.animating) return; fn(); } },
+    var b = h('button', { class: 'btn act ' + cls, type: 'button', title: extra && extra.title, 'data-fk': 'act-' + label, onclick: function () { if (G.busy || G.animating) return; fn(); } },
       ico ? icon(ico) : null, h('span', { class: 'lbl', text: label }), key ? h('kbd', { text: key }) : null);
     if (extra && extra.disabled) { b.disabled = true; b.setAttribute('data-off', '1'); }
     return b;
@@ -1392,8 +1658,10 @@
     fire('onAction', pid, action);
   }
   function renderActions(st) {
-    var box = G.el.actions, sub = G.el.subActions;
+    var box = G.el.actions, sub = G.el.subActions, ae = doc.activeElement;
+    var fk = ae && (box.contains(ae) || sub.contains(ae)) ? ae.getAttribute('data-fk') : null;
     clear(box); clear(sub);
+    if (fk) setTimeout(function () { if (!doc.activeElement || doc.activeElement === doc.body) refocus(G.el.side, fk); }, 0);
     if (st.phase === 'gameOver') {
       box.appendChild(actBtn('See results', 'primary', null, function () { showGameOver(st, true); }, 'trophy'));
       box.appendChild(actBtn('Back to menu', 'secondary', null, function () { fire('onLeave'); }, 'leave'));
@@ -1461,7 +1729,7 @@
     st.players.forEach(function (p) {
       var r = G.prow[p.id];
       if (!r) {
-        r = { el: h('button', { class: 'prow', type: 'button', role: 'listitem', onclick: function () { openPortfolio(p.id); } }) };
+        r = { el: h('button', { class: 'prow', type: 'button', onclick: function () { openPortfolio(p.id); } }) };
         r.disc = h('span', { class: 'pr-disc' });
         r.name = h('span', { class: 'pr-nm' });
         r.tags = h('span', { class: 'pr-tags' });
@@ -1490,6 +1758,10 @@
       if (p.inJail && !p.bankrupt) r.tags.appendChild(h('span', { class: 'tag jail', title: 'In jail' }, icon('bars'), 'Jail'));
       if (p.jailCards && p.jailCards.length) r.tags.appendChild(h('span', { class: 'tag jcard', title: 'Get Out of Jail Free cards' }, icon('card'), String(p.jailCards.length)));
       if (p.bankrupt) r.tags.appendChild(h('span', { class: 'tag bk', text: 'Bankrupt' }));
+      var cm = G.ctx && G.ctx.connected;
+      if (cm && !p.isBot && !p.bankrupt && Object.prototype.hasOwnProperty.call(cm, p.id)) {
+        r.tags.appendChild(h('span', { class: 'conn-dot ' + (cm[p.id] ? 'on' : 'off'), title: cm[p.id] ? 'Connected' : 'Disconnected' }, h('span', { class: 'sr', text: cm[p.id] ? 'Connected' : 'Disconnected' })));
+      }
       // property chips by colour group
       clear(r.chips);
       var mine = propsOf(st, p.id);
@@ -1509,6 +1781,30 @@
       r.nw.textContent = p.bankrupt ? 'Out' : 'Worth ' + money(netWorth(st, p.id));
       countCash(p.id, p.cash, r.cash);
     });
+    renderBubbles();
+  }
+  // quick-chat lines float next to the speaker's name for a few seconds
+  var BUBBLE_MS = 7000;
+  function renderBubbles() {
+    if (!G.prow || !G.state || G.screen !== 'game') return;
+    var chat = (G.ctx && Array.isArray(G.ctx.chat)) ? G.ctx.chat : [], now = Date.now(), latest = {}, next = Infinity;
+    if (!G.chatFirst) G.chatFirst = {};
+    chat.forEach(function (l) {
+      if (!l || !l.pid) return;
+      var k = l.pid + '|' + (l.at || '') + '|' + l.text;
+      if (!Object.prototype.hasOwnProperty.call(G.chatFirst, k)) G.chatFirst[k] = G.chatPrimed ? now : 0;   // lines from before we joined don't pop up
+      latest[l.pid] = { k: k, text: String(l.text || '').slice(0, 80) };
+    });
+    G.chatPrimed = true;
+    Object.keys(G.prow).forEach(function (pid) {
+      var r = G.prow[pid], L = latest[pid], show = !!(L && now - G.chatFirst[L.k] < BUBBLE_MS);
+      if (!r.bubble) { r.bubble = h('span', { class: 'bubble', 'aria-hidden': 'true', hidden: true }); r.chips.parentNode.appendChild(r.bubble); }
+      if (show) { if (r.bubble.textContent !== L.text) r.bubble.textContent = L.text; next = Math.min(next, G.chatFirst[L.k] + BUBBLE_MS - now); }
+      r.bubble.hidden = !show;
+      r.chips.hidden = show;
+    });
+    if (G.bubbleTimer) clearTimeout(G.bubbleTimer);
+    G.bubbleTimer = next < Infinity ? setTimeout(function () { guard('bubbles', renderBubbles); }, next + 60) : null;
   }
   function countCash(pid, to, el) {
     var from = G.cashShown[pid];
@@ -2207,18 +2503,22 @@
         h('span', { class: 'rv-face rv-back' }, h('span', { class: 'deck-gl', html: deck === 'chance' ? GLYPH.gust : GLYPH.twoflat }), h('span', { class: 'deck-nm', text: DECK_NAMES[deck] })),
         h('span', { class: 'rv-face rv-front' },
           h('span', { class: 'rv-h' }, h('span', { class: 'rv-gl', html: deck === 'chance' ? GLYPH.gust : GLYPH.twoflat }), h('span', { text: DECK_NAMES[deck] })),
-          h('span', { class: 'rv-t', text: text }),
-          h('span', { class: 'rv-who', text: who ? who.name + ' drew this card' : '' }))));
+          who ? h('span', { class: 'rv-who', style: { '--pc': safeColor(who.color) } }, tokenDisc(who.token, who.color, 'sm'),
+            h('span', { class: 'rv-wn', style: { color: legible(safeColor(who.color), '#ffffff') }, text: who.name }), h('span', { text: ' drew this card' })) : null,
+          h('span', { class: 'rv-t', text: text }))));
     function dismiss() {
       if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
+      G.cardPid = null;
       if (!el.parentNode) return;
       el.classList.add('gone');
       setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); if (!layer.children.length) layer.classList.remove('on'); }, reduced() ? 0 : 220);
     }
     el.addEventListener('click', dismiss);
     G.dismissCard = dismiss;
+    G.cardPid = ev.pid || null; G.cardHurried = false;
     layer.appendChild(el);
     layer.classList.add('on');
+    if (mode !== 'skip') SFX.play('card', 140);
     if (reduced() || mode === 'skip') el.classList.add('open', 'instant');
     else { void el.offsetWidth; el.classList.add('open'); }
     G.cardTimer = setTimeout(dismiss, mode === 'fast' ? 2000 : 3200);
@@ -2386,20 +2686,30 @@
   function normCtx(ctx) {
     ctx = ctx || {};
     return { mode: ctx.mode || 'local', controllable: Array.isArray(ctx.controllable) ? ctx.controllable.slice() : [], code: ctx.code || null,
-      connection: ctx.connection || 'ok', hostGone: !!ctx.hostGone, chat: Array.isArray(ctx.chat) ? ctx.chat : [], canEndGame: !!ctx.canEndGame };
+      connection: ctx.connection || 'ok', hostGone: !!ctx.hostGone, chat: Array.isArray(ctx.chat) ? ctx.chat : [], canEndGame: !!ctx.canEndGame,
+      autoPlayAt: (typeof ctx.autoPlayAt === 'number' && isFinite(ctx.autoPlayAt)) ? ctx.autoPlayAt : null,
+      connected: (ctx.connected && typeof ctx.connected === 'object') ? ctx.connected : null, spectator: !!ctx.spectator };
   }
   function keyOf(st) {
     return st.players.map(function (p) { return p.id + ':' + p.token + ':' + p.name; }).join('|') + '#' + ((st.options && st.options.endsAt) || '');
   }
-  function leaveGameScreen() {
-    G.queue = []; G.state = null; G.gameKey = null; G.tokEls = null; G.tokenPos = {}; G.cashShown = {}; G.prow = null;
-    G.stageKind = null; G.stage = null; G.lastLogKey = ''; G.animating = false; G.goModal = null; G.chatSeen = 0; G.chatTab = 'log'; G.logScrolled = false;
+  // per-game-screen caches; reset whenever the game screen is (re)built so nothing points at old DOM
+  function resetGameCaches() {
+    G.tokEls = null; G.tokenPos = {}; G.cashShown = {}; G.prow = null;
+    G.chatFirst = {}; G.chatPrimed = false; if (G.bubbleTimer) { clearTimeout(G.bubbleTimer); G.bubbleTimer = null; }
+    G.stageKind = null; G.stage = null; G.lastLogKey = ''; G.goModal = null; G.chatSeen = 0; G.chatTab = 'log'; G.logScrolled = false;
     if (G.tick) { clearInterval(G.tick); G.tick = null; }
     if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
-    if (G.connBanner) G.connBanner.hidden = true;
+    G.dismissCard = null; G.cardPid = null;
     G.el.timer = G.el.timerTxt = null;
   }
+  function leaveGameScreen() {
+    G.queue = []; G.state = null; G.gameKey = null; G.animating = false;
+    resetGameCaches();
+    if (G.connBanner) G.connBanner.hidden = true;
+  }
   function enterGame(st) {
+    resetGameCaches();
     var scr = h('section', { class: 'screen game-screen' });
     var board = buildBoard();
     var side = buildSidebar();
@@ -2408,15 +2718,20 @@
     setScreen('game', scr);
     G.gameKey = keyOf(st);
     G.gameOverFor = st.phase === 'gameOver' ? G.gameKey : null;        // don't pop the results on a resumed finished game
-    G.tick = setInterval(function () { guard('timer', tickTimer); }, 1000);
+    G.tick = setInterval(function () { guard('timer', tickTimer); guard('autoplay', tickAuto); }, 1000);
+    fitNamesSoon(0);
+    try { if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(function () { fitNamesSoon(0); }); } catch (e) { /* ignore */ }
   }
   function applyCtxNow(st, ctx) {
     setHostGone(G.screen === 'game' && ctx.hostGone);
     setConn(ctx.connection, ctx.mode);
     if (G.screen === 'game' && G.state && G.el.chatLines) {
-      G.ctx = Object.assign({}, G.ctx || {}, { chat: ctx.chat, connection: ctx.connection, hostGone: ctx.hostGone, controllable: ctx.controllable, canEndGame: ctx.canEndGame, code: ctx.code, mode: ctx.mode });
+      G.ctx = Object.assign({}, G.ctx || {}, { chat: ctx.chat, connection: ctx.connection, hostGone: ctx.hostGone, controllable: ctx.controllable, canEndGame: ctx.canEndGame, code: ctx.code, mode: ctx.mode,
+        autoPlayAt: ctx.autoPlayAt, connected: ctx.connected, spectator: ctx.spectator });
       renderLog(G.state, G.ctx);
       renderHead(G.state, G.ctx);
+      tickAuto();
+      renderBubbles();
     }
   }
   function apply(st, ctx, fresh) {
@@ -2428,10 +2743,44 @@
     renderSidebar(st, ctx);
     guard('stage', function () { renderStage(st); });
     guard('modals', function () { G.modals.slice().forEach(function (m) { if (!m.closed && m.opts.onState) m.opts.onState(st, m); }); });
-    if (!fresh && prev) guard('events', function () { eventToasts(st); });
+    if (!fresh && prev) guard('events', function () { eventToasts(st); eventSounds(st); });
     guard('ctx', function () { setHostGone(ctx.hostGone); setConn(ctx.connection, ctx.mode); });
     if (st.phase === 'gameOver' && G.gameOverFor !== G.gameKey) { G.gameOverFor = G.gameKey; guard('gameover', function () { showGameOver(st); }); }
+    guard('autoplay', tickAuto);
+    guard('card', function () {                         // a card someone else drew shouldn't linger into the next turn
+      var cp = curPlayer(st);
+      if (G.cardPid && !G.cardHurried && cp && cp.id !== G.cardPid && G.dismissCard) {
+        G.cardHurried = true;
+        if (G.cardTimer) clearTimeout(G.cardTimer);
+        G.cardTimer = setTimeout(G.dismissCard, 1200);
+      }
+    });
     refreshDisabled();
+  }
+  // one or two sounds per applied action, most important first (the dice/hop/card sounds play during animation)
+  var SOUND_RANK = ['fanfare', 'jail', 'gavel', 'build', 'cashIn', 'cashOut'];
+  function eventSounds(st) {
+    if (G.queue.length > 5) return;                    // catching up on a backlog: stay quiet
+    var want = {};
+    (st.events || []).forEach(function (ev) {
+      if (!ev) return;
+      switch (ev.type) {
+        case 'gameOver': want.fanfare = 1; break;
+        case 'jail': if (ev.in) want.jail = 1; break;
+        case 'auctionEnd': if (ev.winner) want.gavel = 1; break;
+        case 'build': want.build = 1; break;
+        case 'buy': want.cashOut = 1; break;
+        case 'sell': case 'passGo': want.cashIn = 1; break;
+        case 'mortgage': want[ev.on ? 'cashIn' : 'cashOut'] = 1; break;
+        case 'pay':
+          if (ev.to && !ev.from) want.cashIn = 1;
+          else if (ev.from && !ev.to) want.cashOut = 1;
+          else if (ev.from && ev.to) want[isCtl(ev.to) && !isCtl(ev.from) ? 'cashIn' : 'cashOut'] = 1;
+          break;
+      }
+    });
+    var list = SOUND_RANK.filter(function (k) { return want[k]; }).slice(0, 2);
+    list.forEach(function (k, i) { SFX.play(k, i * 220); });
   }
   function eventToasts(st) {
     (st.events || []).forEach(function (ev) {
@@ -2490,7 +2839,7 @@
     anim.forEach(function (ev) {
       chain = chain.then(function () {
         var backlog = G.queue.length, mode = backlog > 5 ? 'skip' : backlog > 1 ? 'fast' : 'normal';
-        if (ev.type === 'dice') return animDice(ev.d, mode);
+        if (ev.type === 'dice') { if (G.cardPid && G.dismissCard) G.dismissCard(); return animDice(ev.d, mode); }
         if (ev.type === 'move') return animMove(ev, st, mode);
         return showCard(ev, st, mode);
       }).catch(function (e) { log('animation failed', e); });

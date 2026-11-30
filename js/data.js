@@ -1,4 +1,4 @@
-/* Windy City Tycoon — static board + card data. Shared by every module.
+/* Chicago-opoly — static board + card data. Shared by every module.
    Loaded as a plain script in the browser (attaches globalThis.CHI.DATA)
    and via require() in Node tests. */
 (function (root) {
@@ -143,7 +143,7 @@
   CHI.DATA = {
     GROUPS: GROUPS, SPACES: SPACES, RAIL_RENT: RAIL_RENT, UTIL_MULT: UTIL_MULT,
     RULES: RULES, CARDS: CARDS, DECK_NAMES: DECK_NAMES, TOKENS: TOKENS, COLORS: COLORS,
-    OWNABLE: OWNABLE, TITLE: 'Windy City Tycoon'
+    OWNABLE: OWNABLE, TITLE: 'Chicago-opoly'
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = CHI.DATA;
 })(typeof window !== 'undefined' ? window : globalThis);
