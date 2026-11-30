@@ -497,6 +497,8 @@
           tone('triangle', f, at, 0.01, d, 0.18); tone('square', f / 2, at, 0.01, d, 0.03);
         });
       },
+      stamp: function (t) { noise(t, 0.07, 0.34, 'lowpass', 900, 0.8); tone('sine', 170, t, 0.002, 0.13, 0.24, 85); noise(t + 0.012, 0.03, 0.12, 'bandpass', 2600, 2); },
+      plonk: function (t) { tone('sine', 260, t, 0.002, 0.1, 0.22, 120); tone('triangle', 660, t, 0.002, 0.05, 0.05, 420); noise(t, 0.035, 0.18, 'bandpass', 1500, 2.5); },
       blip: function (t) { tone('sine', 880, t, 0.004, 0.09, 0.12); tone('sine', 1320, t + 0.06, 0.004, 0.1, 0.08); }
     };
     function play(name, delayMs) {
@@ -1212,6 +1214,7 @@
     G.focusIdx = 0;
     for (var i = 0; i < 40; i++) { var sp = buildSpace(i); G.el.spaces.push(sp); grid.appendChild(sp); }
     grid.appendChild(buildCenter());
+    grid.appendChild(buildRelief());
     grid.appendChild(buildDiceLayer());
     G.el.tokens = h('div', { class: 'token-layer', 'aria-hidden': 'true' });
     grid.appendChild(G.el.tokens);
@@ -1595,20 +1598,22 @@
       if (!s || !el) continue;
       el.classList.toggle('here', !!(cur && !cur.bankrupt && cur.pos === i && st.phase !== 'gameOver'));
       if (s.type !== 'street' && s.type !== 'rail' && s.type !== 'util') continue;
+      var jbPid = G.justBought && G.justBought[i], jbP = jbPid ? playerOf(st, jbPid) : null;
       var pr = propOf(st, i), owner = pr.owner ? playerOf(st, pr.owner) : null;
       el.classList.toggle('owned', !!owner);
       el.classList.toggle('mortgaged', !!pr.mortgaged);
       var own = el.querySelector('.own');
       if (own) { own.style.background = owner ? safeColor(owner.color) : ''; }
       el.style.setProperty('--oc', owner ? safeColor(owner.color) : 'transparent');
-      el.setAttribute('aria-label', spaceLabel(i) + (owner ? ', owned by ' + owner.name : '') + (pr.mortgaged ? ', mortgaged' : '') + (pr.houses ? ', ' + (pr.houses === 5 ? 'hotel' : plural(pr.houses, 'house')) : ''));
+      var stamped = !!(jbP && pr.owner === jbPid);
+      el.setAttribute('aria-label', spaceLabel(i) + (owner ? ', owned by ' + owner.name : '') + (stamped ? ', just bought' : '') + (pr.mortgaged ? ', mortgaged' : '') + (pr.houses ? ', ' + (pr.houses === 5 ? 'hotel' : plural(pr.houses, 'house')) : ''));
+      soldStamp(el, stamped ? jbP : null);
       if (s.type === 'street') {
         var bld = el.querySelector('.bld'), hk = String(pr.houses || 0);
         if (bld && bld.getAttribute('data-h') !== hk) {
+          var was = +(bld.getAttribute('data-h') || 0);
           bld.setAttribute('data-h', hk);
-          clear(bld);
-          if (pr.houses === 5) bld.appendChild(h('span', { class: 'hotel', html: '<svg viewBox="0 0 30 16"><path d="M2 15V6l13-5 13 5v9z"/></svg>' }));
-          else for (var k = 0; k < (pr.houses || 0); k++) bld.appendChild(h('span', { class: 'house', html: '<svg viewBox="0 0 16 16"><path d="M1.5 15V7L8 1.5 14.5 7v8z"/></svg>' }));
+          fillHouses(i, bld, pr.houses || 0, was);
         }
       }
     }
@@ -1625,6 +1630,114 @@
       }
       G.el.pot.classList.toggle('empty', !(st.pot > 0));
     }
+  }
+
+
+  // ---------------------------------------------------------------- who stands where, and what sold this turn
+  // Every space with a token on it gets a ring in the colour of whoever is there (the player whose turn it is
+  // first) and a dot per player along its outer edge, so a stack of tokens still tells you who's in it.
+  function markOccupied(st) {
+    if (!G.el.spaces || !st || !G.tokenPos) return;
+    var occ = {}, cur = curPlayer(st), over = st.phase === 'gameOver';
+    st.players.forEach(function (p) {
+      if (p.bankrupt) return;
+      var tp = G.tokenPos[p.id];
+      if (!tp) return;
+      var list = occ[tp.idx] = occ[tp.idx] || [], c = safeColor(p.color);
+      if (cur && cur.id === p.id && !over) list.unshift(c); else list.push(c);
+    });
+    for (var i = 0; i < 40; i++) {
+      var el = G.el.spaces[i];
+      if (!el) continue;
+      var cols = occ[i] || [], key = cols.join(' ');
+      if (el.getAttribute('data-occ') === key) continue;
+      el.setAttribute('data-occ', key);
+      var m = el.querySelector('.occ');
+      if (!m) { m = h('div', { class: 'occ', 'aria-hidden': 'true' }, h('span', { class: 'occ-dots' })); el.appendChild(m); }
+      el.classList.toggle('occupied', cols.length > 0);
+      el.style.setProperty('--occ', cols[0] || 'transparent');
+      var dots = m.firstChild;
+      clear(dots);
+      cols.forEach(function (c) { dots.appendChild(h('i', { style: { background: c } })); });
+    }
+  }
+  // what changed hands this turn: bought outright or won at auction. Cleared when the turn passes.
+  function trackBuys(st, prev, fresh) {
+    var cur = curPlayer(st), key = cur ? cur.id + ':' + (st.round || 0) + ':' + st.turn : '';
+    if (!G.justBought || G.jbKey !== key) { G.jbKey = key; G.justBought = {}; }
+    if (fresh || !prev || !(st.seq > prev.seq)) return;
+    (st.events || []).forEach(function (ev) {
+      if (!ev) return;
+      if (ev.type === 'buy' && typeof ev.idx === 'number') G.justBought[ev.idx] = ev.pid;
+      else if (ev.type === 'auctionEnd' && ev.winner && typeof ev.idx === 'number') G.justBought[ev.idx] = ev.winner;
+    });
+  }
+  function soldStamp(el, p) {
+    var tag = el.querySelector('.sold'), want = p ? p.id : '';
+    if ((tag ? tag.getAttribute('data-pid') : '') === want) return;
+    if (tag) tag.remove();
+    if (!p) return;
+    tag = h('div', { class: 'sold' + (G.liveRender && !reduced() ? ' stamp' : ''), 'data-pid': p.id, 'aria-hidden': 'true', style: { '--jb': safeColor(p.color) } },
+      h('b', { text: 'Sold' }), h('span', { text: p.name }));
+    el.appendChild(tag);
+    if (G.liveRender) SFX.play('stamp', Math.round(380 * paceK(backlogMode())));
+  }
+
+  // ---------------------------------------------------------------- houses: flat pictures and 3D models
+  // The flat board draws a house as a small picture on the colour band. The table view hides those and builds
+  // real boxes with pitched roofs on a raised colour band instead; new ones drop out of the air onto the band.
+  var BAND = 0.21 * D;
+  function bandSpot(i) {
+    var a = anchor(i), s = sideOf(i);
+    if (s === 'b') return { x: a.x, y: 100 - D + BAND / 2, rot: 0 };
+    if (s === 't') return { x: a.x, y: D - BAND / 2, rot: 180 };
+    if (s === 'l') return { x: D - BAND / 2, y: a.y, rot: 90 };
+    return { x: 100 - D + BAND / 2, y: a.y, rot: -90 };
+  }
+  function faces(cls, names) {
+    var el = h('div', { class: cls });
+    names.forEach(function (n) { el.appendChild(h('i', { class: 'hf ' + n })); });
+    return el;
+  }
+  function house3(hotel) {
+    return hotel ? faces('h3 hotel3', ['top', 'n', 's', 'w', 'e', 'sign'])
+      : faces('h3 house3', ['n', 's', 'w', 'e', 'r1', 'r2', 'g1', 'g2']);
+  }
+  function buildRelief() {
+    var r = h('div', { class: 'relief', 'aria-hidden': 'true' });
+    G.el.slabs = {};
+    G.el.relief = r;
+    for (var i = 0; i < 40; i++) {
+      var s = SPACES[i];
+      if (!s || s.type !== 'street') continue;
+      var g = GROUPS[s.group] || {}, b = bandSpot(i), row = h('div', { class: 'slab-row' });
+      var slab = faces('slab-in', ['top', 'n', 's', 'w', 'e']);
+      slab.appendChild(row);
+      r.appendChild(h('div', { class: 'slab', 'data-idx': String(i), style: { left: b.x.toFixed(3) + '%', top: b.y.toFixed(3) + '%', '--gc': g.color || INK, '--rot': b.rot + 'deg' } }, slab));
+      G.el.slabs[i] = row;
+    }
+    return r;
+  }
+  var HOUSE_SVG = '<svg viewBox="0 0 16 16"><path d="M1.5 15V7L8 1.5 14.5 7v8z"/></svg>';
+  var HOTEL_SVG = '<svg viewBox="0 0 30 16"><path d="M2 15V6l13-5 13 5v9z"/></svg>';
+  function fillHouses(i, bld, n, was) {
+    var row = G.el.slabs && G.el.slabs[i], live = G.liveRender && !reduced() && n > was, K = paceK(backlogMode());
+    clear(bld);
+    if (row) clear(row);
+    var list = n === 5 ? [true] : [];
+    for (var k = 0; k < (n === 5 ? 0 : n); k++) list.push(false);
+    list.forEach(function (hotel, k) {
+      var flat = h('span', { class: hotel ? 'hotel' : 'house', html: hotel ? HOTEL_SVG : HOUSE_SVG });
+      var box = house3(hotel);
+      if (live && (hotel || k >= was)) {
+        var d = Math.round((hotel ? 0 : (k - was)) * 140 * K) + 'ms';
+        flat.classList.add('drop'); flat.style.animationDelay = d;
+        box.classList.add('drop'); box.style.setProperty('--dd', d);
+        SFX.play('plonk', parseInt(d, 10) + 330);
+      }
+      bld.appendChild(flat);
+      if (row) row.appendChild(box);
+    });
   }
 
   // ---------------------------------------------------------------- tokens
@@ -1668,6 +1781,7 @@
         el.style.top = xy.y.toFixed(3) + '%';
       });
     });
+    markOccupied(st);
   }
   // a hop from one space to the next: up off the table and down again, its shadow shrinking under it
   function hopT(el, f) {
@@ -1732,6 +1846,7 @@
         if (n >= steps) { el.classList.remove('moving'); placeTokens(st); land(el, Math.round(240 * Math.max(0.6, K))); setTimeout(resolve, Math.round(120 * K)); return; }
         n++;
         tp.idx = (tp.idx + dir + 40) % 40;
+        markOccupied(st);
         var xy = tokenXY(tp.idx, 0, 1, false);
         el.style.left = xy.x.toFixed(3) + '%';
         el.style.top = xy.y.toFixed(3) + '%';
@@ -2045,7 +2160,7 @@
         owned.forEach(function (i) {
           var pr = propOf(st, i);
           var inc = G.incoming && G.incoming[i] && Date.now() < G.incoming[i];
-          grp.appendChild(h('span', { class: 'pchip' + (pr.mortgaged ? ' mort' : '') + (pr.houses ? ' built' : '') + (inc ? ' incoming' : ''), 'data-idx': String(i), style: { '--gc': g.color } }));
+          grp.appendChild(h('span', { class: 'pchip' + (pr.mortgaged ? ' mort' : '') + (pr.houses ? ' built' : '') + (inc ? ' incoming' : '') + (G.justBought && G.justBought[i] === p.id ? ' fresh' : ''), 'data-idx': String(i), style: { '--gc': g.color } }));
         });
         r.chips.appendChild(grp);
       });
@@ -3353,7 +3468,7 @@
     if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
     G.dismissCard = null; G.cardPid = null;
     G.el.timer = G.el.timerTxt = null;
-    hushTalk(); G.incoming = {};
+    hushTalk(); G.incoming = {}; G.justBought = {}; G.jbKey = null; G.liveRender = false;
     if (G.cashWait) Object.keys(G.cashWait).forEach(function (k) { clearTimeout(G.cashWait[k]); });
     G.cashWait = {};
   }
@@ -3397,6 +3512,8 @@
   function apply(st, ctx, fresh) {
     var prev = G.state;
     G.state = st; G.ctx = ctx;
+    G.liveRender = !fresh && !!prev && st.seq > prev.seq && backlogMode() !== 'skip';
+    guard('buys', function () { trackBuys(st, prev, fresh); });
     guard('tokens', function () { ensureTokens(st); syncTokenPositions(st); placeTokens(st); });
     guard('board', function () { renderBoard(st); });
     guard('dice', function () { showDiceStatic(st.dice); });
@@ -3422,6 +3539,7 @@
         G.cardTimer = setTimeout(G.dismissCard, 1200);
       }
     });
+    G.liveRender = false;
     refreshDisabled();
   }
   // one or two sounds per applied action, most important first (the dice/hop/card sounds play during animation)

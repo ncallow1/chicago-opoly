@@ -573,7 +573,39 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 /* hover / focus / current space */
 .sp::before { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; transition: background-color .12s ease; }
 .sp:hover::before { background: rgba(65, 182, 230, .16); }
-.sp.here::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 3px #E4002B; }
+.sp.here::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 3px var(--occ, #E4002B); animation: herePulse 1.8s ease-in-out infinite; }
+@keyframes herePulse { 50% { box-shadow: inset 0 0 0 5px var(--occ, #E4002B); } }
+/* every occupied space: a ring in the colour of whoever stands there, and a dot per player on the outer edge */
+.occ { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.sp.occupied .occ { box-shadow: inset 0 0 0 2px var(--occ); background: color-mix(in srgb, var(--occ) 10%, transparent); }
+.occ-dots { position: absolute; display: flex; gap: 2px; }
+.occ-dots i { display: block; width: max(7px, calc(var(--bs) * .0088)); height: max(7px, calc(var(--bs) * .0088)); border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(12, 34, 51, .65); }
+.side-b .occ-dots { left: 50%; bottom: calc(var(--bs) * .0078 + 3px); transform: translateX(-50%); }
+.side-t .occ-dots { left: 50%; top: calc(var(--bs) * .0078 + 3px); transform: translateX(-50%); }
+.side-l .occ-dots { top: 50%; left: calc(var(--bs) * .0078 + 3px); transform: translateY(-50%); flex-direction: column; }
+.side-r .occ-dots { top: 50%; right: calc(var(--bs) * .0078 + 3px); transform: translateY(-50%); flex-direction: column; }
+.side-c .occ-dots { left: 5px; top: 5px; }
+.sp[data-idx="20"] .occ-dots { left: auto; top: auto; right: 5px; bottom: 5px; }
+.sp[data-idx="30"] .occ-dots { top: auto; bottom: 5px; }
+.sp[data-idx="0"] .occ-dots { left: 5px; top: 5px; }
+/* a property bought (or won at auction) this turn: a "Sold" stamp in the buyer's colour until the turn passes */
+.sold {
+  position: absolute; z-index: 3; pointer-events: none; display: flex; flex-direction: column; align-items: center; gap: 1px;
+  max-width: 94%; padding: 2px 5px 3px; border: 2.5px solid var(--jb); border-radius: 5px; background: rgba(255, 255, 255, .94);
+  box-shadow: 0 2px 0 rgba(12, 34, 51, .3), inset 0 3px 0 var(--jb); transform: translate(-50%, -50%) rotate(-12deg);
+}
+.sold b { font: 700 max(11px, calc(var(--bs) * .0135))/1 var(--font-d); letter-spacing: .08em; text-transform: uppercase; color: #0c2233; padding-top: 2px; }
+.sold span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 max(11px, calc(var(--bs) * .0108))/1.1 var(--font-b); color: #0c2233; }
+.side-b .sold { left: 50%; top: 40%; } .side-t .sold { left: 50%; top: 60%; }
+.side-l .sold { left: 60%; top: 50%; } .side-r .sold { left: 40%; top: 50%; }
+.sold.stamp { animation: stampIn .42s cubic-bezier(.2, .9, .3, 1.25) both; }
+@keyframes stampIn {
+  from { transform: translate(-50%, -50%) rotate(-26deg) scale(2.4); opacity: 0; }
+  55% { opacity: 1; }
+  to { transform: translate(-50%, -50%) rotate(-12deg) scale(1); opacity: 1; }
+}
+.pchip.fresh { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #E4002B; animation: freshChip 1.4s ease-in-out infinite; }
+@keyframes freshChip { 50% { box-shadow: 0 0 0 2px #fff, 0 0 0 4px rgba(228, 0, 43, .25); } }
 .sp:focus-visible::before { box-shadow: inset 0 0 0 3px #0c2233, inset 0 0 0 5px #fff; }
 
 /* corners */
@@ -850,6 +882,67 @@ html[data-view="table"] .die-shadow { left: 2%; right: 2%; top: 2%; bottom: 2%; 
 html[data-view="table"] .tok-in { transform-origin: 50% 100%; transform: translateY(-42%) rotateX(calc(-1 * var(--tilt))); box-shadow: 0 0 0 1.5px #0c2233; }
 html[data-view="table"] .tok-sh { left: 4%; right: 4%; top: 22%; bottom: 0; height: auto; }
 html[data-view="table"] .stage { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* houses: flat pictures drop onto the band; the table view swaps them for real 3D models on a raised band */
+.bld .house.drop, .bld .hotel.drop { animation: dropFlat .52s cubic-bezier(.3, .8, .4, 1.2) both; }
+@keyframes dropFlat {
+  from { transform: translateY(-190%) scale(1.3); opacity: 0; }
+  55% { transform: translateY(0) scale(1); opacity: 1; }
+  72% { transform: scale(1.12, .8); }
+  to { transform: none; opacity: 1; }
+}
+.relief { display: none; position: absolute; inset: 0; pointer-events: none; }
+html[data-view="table"] .relief { display: block; transform-style: preserve-3d; transform: translateZ(.5px); }
+html[data-view="table"] .bld > * { visibility: hidden; }
+.slab { position: absolute; width: 0; height: 0; transform-style: preserve-3d; }
+.slab-in {
+  --T: calc(var(--bs) * .0042);
+  position: absolute; width: calc(var(--bs) * .0822); height: calc(var(--bs) * .0273);
+  left: calc(var(--bs) * -.0411); top: calc(var(--bs) * -.01365); transform: rotate(var(--rot)); transform-style: preserve-3d;
+}
+.hf { position: absolute; display: block; }
+.slab-in > .hf { background: var(--gc); }
+.slab-in > .top { inset: 0; transform: translateZ(var(--T)); box-shadow: inset 0 0 0 1px rgba(12, 34, 51, .35), inset 0 2px 0 rgba(255, 255, 255, .28); }
+.slab-in > .n, .slab-in > .s { left: 0; width: 100%; height: var(--T); transform-origin: 50% 100%; transform: rotateX(-90deg); box-shadow: inset 0 0 0 99px rgba(12, 34, 51, .32); }
+.slab-in > .n { top: calc(-1 * var(--T)); }
+.slab-in > .s { top: calc(100% - var(--T)); }
+.slab-in > .w, .slab-in > .e { top: 0; height: 100%; width: var(--T); transform-origin: 100% 50%; transform: rotateY(90deg); box-shadow: inset 0 0 0 99px rgba(12, 34, 51, .42); }
+.slab-in > .w { left: calc(-1 * var(--T)); }
+.slab-in > .e { left: calc(100% - var(--T)); }
+.slab-row {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: calc(var(--bs) * .0034);
+  transform: translateZ(var(--T)); transform-style: preserve-3d;
+}
+/* a box: --w wide, --d deep, --hh tall; gable roof rises --r (= half the depth) above the walls */
+.h3 { --w: calc(var(--bs) * .0148); --d: calc(var(--bs) * .0148); --hh: calc(var(--bs) * .0108); --r: calc(var(--d) / 2);
+  position: relative; flex: none; width: var(--w); height: var(--d); transform-style: preserve-3d; }
+.h3 .hf { background: #17a34a; box-shadow: inset 0 0 0 .6px rgba(4, 40, 18, .55); }
+.h3 .n, .h3 .s { left: 0; width: var(--w); height: var(--hh); transform-origin: 50% 100%; transform: rotateX(-90deg); }
+.h3 .n { top: calc(-1 * var(--hh)); background: #11843b; }
+.h3 .s { top: calc(var(--d) - var(--hh)); }
+.h3 .w, .h3 .e { top: 0; width: var(--hh); height: var(--d); transform-origin: 100% 50%; transform: rotateY(90deg); background: #0f7535; }
+.h3 .w { left: calc(-1 * var(--hh)); }
+.h3 .e { left: calc(var(--w) - var(--hh)); }
+.house3 .r1, .house3 .r2 { left: -6%; width: 112%; height: calc(var(--d) * .7071 + 1px); background: #1fc15b; }
+.house3 .r1 { top: 0; transform-origin: 50% 0; transform: translateZ(var(--hh)) rotateX(45deg); background: #138f42; }
+.house3 .r2 { top: calc(var(--d) - var(--d) * .7071 - 1px); transform-origin: 50% 100%; transform: translateZ(var(--hh)) rotateX(-45deg); }
+.house3 .g1, .house3 .g2 { top: 0; width: var(--r); height: var(--d); transform-origin: 100% 50%; clip-path: polygon(0 50%, 100% 0, 100% 100%); background: #0f7535; }
+.house3 .g1 { left: calc(-1 * var(--r)); transform: translateZ(var(--hh)) rotateY(90deg); }
+.house3 .g2 { left: calc(var(--w) - var(--r)); transform: translateZ(var(--hh)) rotateY(90deg); }
+.hotel3 { --w: calc(var(--bs) * .036); --d: calc(var(--bs) * .0165); --hh: calc(var(--bs) * .0165); }
+.hotel3 .hf { background: #E4002B; box-shadow: inset 0 0 0 .6px rgba(60, 0, 10, .6); }
+.hotel3 .n { background: #b80023; }
+.hotel3 .w, .hotel3 .e { background: #9e001e; }
+.hotel3 .top { inset: 0; transform: translateZ(var(--hh)); background: #ff3358; }
+.hotel3 .s { background: repeating-linear-gradient(90deg, #E4002B 0 18%, #ffe48a 18% 30%) 0 30% / 100% 34% no-repeat, #E4002B; }
+.hotel3 .sign { left: 30%; width: 40%; top: calc(var(--d) - var(--hh) * 1.55); height: calc(var(--hh) * .55); transform-origin: 50% 100%; transform: translateZ(var(--hh)) rotateX(-90deg); background: #fff; box-shadow: inset 0 0 0 1px #0c2233; }
+.h3.drop { animation: drop3 .62s cubic-bezier(.5, 0, .6, 1) var(--dd, 0ms) both; }
+@keyframes drop3 {
+  from { transform: translateZ(calc(var(--bs) * .11)) rotateZ(35deg); }
+  58% { transform: translateZ(0) rotateZ(0); }
+  74% { transform: translateZ(calc(var(--bs) * .007)); }
+  to { transform: none; }
+}
 
 /* table settings dialog */
 .ts-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line, rgba(12, 34, 51, .12)); }
@@ -1314,5 +1407,5 @@ html[data-view="table"] .stage { background: none; -webkit-backdrop-filter: none
 .talk-opt:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
 .talk-btn[aria-expanded="true"] { background: var(--surface-3); }
 @media (prefers-reduced-motion: reduce) {
-  .talk-b, .pchip.landed, .tag.jcard.landed { animation: none; }
+  .talk-b, .pchip.landed, .tag.jcard.landed, .sold.stamp, .bld .drop, .h3.drop, .pchip.fresh, .sp.here::after { animation: none; }
 }
