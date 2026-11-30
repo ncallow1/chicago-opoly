@@ -3,13 +3,14 @@
 /* Local dev server: serves the static site from the project root and mounts the same API handlers as the
  * Vercel functions, backed by an in-memory store (no Redis needed). No dependencies.
  *
- *   node server/dev.js [--port 8790] [--host 127.0.0.1] [--idle-ms 60000] [--left-ms 3000] [--bot-ms 650]
- *                      [--fast-ms 250] [--upstash]
+ *   node server/dev.js [--port 8790] [--host 127.0.0.1] [--idle-ms 60000] [--left-ms 3000] [--away-ms 30000]
+ *                      [--bot-ms 650] [--fast-ms 250] [--no-rate-limit] [--upstash]
  *
  * --idle-ms etc. shorten the server pacing for tests (also read from WCT_IDLE_MS / WCT_LEFT_MS / WCT_BOT_MS /
- * WCT_FAST_MS). --upstash uses the real Redis from KV_REST_API_URL/KV_REST_API_TOKEN instead of memory.
+ * WCT_FAST_MS / WCT_AWAY_MS). Poll tokens use a random per-process key unless WCT_POLL_KEY is set. --upstash uses the real Redis from KV_REST_API_URL/KV_REST_API_TOKEN instead of memory.
  * Production (Vercel) never reads these overrides. */
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createHandlers } = require('./lib/http');
@@ -44,7 +45,8 @@ function serveStatic(req, res, pathname) {
 function createDevServer(opts) {
   opts = opts || {};
   const store = opts.store || new MemoryStore({ now: opts.now });
-  const api = createHandlers(Object.assign({}, opts, { store: store }));
+  const key = opts.pollKey || (String(process.env.WCT_POLL_KEY || '').length >= 16 ? process.env.WCT_POLL_KEY : crypto.randomBytes(32));
+  const api = createHandlers(Object.assign({}, opts, { store: store, pollKey: key }));
   const routes = { '/api/health': api.health, '/api/open': api.open, '/api/room': api.room };
   const server = http.createServer(function (req, res) {
     const pathname = String(req.url || '/').split('?')[0];
@@ -63,7 +65,8 @@ function argValue(argv, name) {
 }
 function timingFrom(argv, env) {
   const t = {};
-  [['--idle-ms', 'WCT_IDLE_MS', 'idleMs'], ['--left-ms', 'WCT_LEFT_MS', 'leftMs'], ['--bot-ms', 'WCT_BOT_MS', 'botMs'], ['--fast-ms', 'WCT_FAST_MS', 'fastMs']]
+  [['--idle-ms', 'WCT_IDLE_MS', 'idleMs'], ['--left-ms', 'WCT_LEFT_MS', 'leftMs'], ['--bot-ms', 'WCT_BOT_MS', 'botMs'], ['--fast-ms', 'WCT_FAST_MS', 'fastMs'],
+    ['--away-ms', 'WCT_AWAY_MS', 'awayMs']]
     .forEach(function (x) {
       const v = argValue(argv, x[0]) || env[x[1]];
       if (v !== undefined && /^\d{1,7}$/.test(String(v))) t[x[2]] = parseInt(v, 10);

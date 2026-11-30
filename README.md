@@ -160,6 +160,7 @@ Online play runs on the public website, **chicago-opoly.vercel.app** (Vercel pro
 - Game state lives in Upstash Redis under `wct:` keys, which expire 24 hours after the last move.
 - Browsers check for updates about every 0.6 seconds.
 - Every action is checked on the server: you can only act for your own seat, and only the host can end the game early.
+- The server reseeds the dice with fresh randomness before every move, so nobody can predict rolls or the order of the cards.
 
 **Rooms.** The host creates a room and shares its 4–5 letter code. Open rooms also appear in the menu's open-games list.
 
@@ -167,9 +168,13 @@ Online play runs on the public website, **chicago-opoly.vercel.app** (Vercel pro
 
 **Spectators.** People who join after the game has started can watch.
 
+**Removing players.** In the lobby the host can remove anyone from the table; they leave the room.
+
 **Idle players.** If the player whose decision it is does nothing for 60 seconds, a careful computer stand-in makes that one move for them. It never trades and always declines trade offers, and the player is back in control on their next move. A countdown appears for the last 20 seconds. Local games never auto-play.
 
-**Quick chat.** Short messages appear next to each player's name.
+**Away players.** If a player's browser stops checking in for 30 seconds (closed tab, lost connection) or they press Leave, they count as away, and the stand-in makes each of their moves after 3 seconds. They get their seat back as soon as they return. If the host is away, the host role (starting the game, ending it early) passes to another player who is still there.
+
+**Quick chat.** Short messages appear next to each player's name (one line every 1.5 seconds per player).
 
 **Sound.** Dice, cash, cards, the jail door and building sounds are generated in the browser, with a mute button that is remembered between visits.
 

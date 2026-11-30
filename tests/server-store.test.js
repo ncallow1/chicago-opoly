@@ -2,6 +2,7 @@
 /* Store conformance: MemoryStore and UpstashStore (real @upstash/redis client against a private redis-server
  * through tests/server-upstash-fake.js) must behave the same.   node tests/server-store.test.js */
 const assert = require('assert');
+const http = require('http');
 const { MemoryStore, UpstashStore, configFromEnv, MAX_TTL_SEC } = require('../server/lib/store');
 const { startUpstashFake } = require('./server-upstash-fake');
 
@@ -114,6 +115,21 @@ async function conformance(label, store, ttlOf) {
     await assert.rejects(() => store.zadd('wct:t:z9', 1, 'm', 0));
   });
   await check('ping', async () => { assert.strictEqual(await store.ping(), true); });
+  await check('zscores: members with scores from a minimum', async () => {
+    await store.zadd('wct:t:ps', 1000, 'old', 60); await store.zadd('wct:t:ps', 5000, 'new', 60);
+    const m = await store.zscores('wct:t:ps', 2000);
+    assert.deepStrictEqual(Array.from(m.entries()), [['new', 5000]]);
+    assert.strictEqual((await store.zscores('wct:t:none', 0)).size, 0);
+  });
+  await check('gate: member gap and room limit, refusals leave no member marker', async () => {
+    const res = [];
+    for (const who of ['a', 'b', 'c', 'd', 'e']) res.push(await store.gate('wct:t:gu:' + who, 1500, 'wct:t:gr', 4, 1000));
+    assert.deepStrictEqual(res, [0, 0, 0, 0, 2]);
+    assert.strictEqual(await store.gate('wct:t:gu:a', 1500, 'wct:t:gr2', 4, 1000), 1, 'member too soon');
+    assert.strictEqual(await store.get('wct:t:gu:e'), null, 'a refused line sets no member marker');
+    const ttl = await ttlOf('wct:t:gr');
+    assert.ok(ttl > 0 && ttl <= 1000, 'room window ttl ' + ttl);
+  });
 }
 
 (async function main() {
@@ -149,13 +165,45 @@ async function conformance(label, store, ttlOf) {
         const bad = new UpstashStore({ url: fake.url, token: 'wrong' });
         await assert.rejects(() => bad.get('wct:t:a'));
       });
+      await check('UpstashStore: a stalled server -> StoreError(timeout) after the timeout, never a fake empty result', async () => {
+        const sink = http.createServer(() => { /* never answers */ });
+        await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+        const slow = new UpstashStore({ url: 'http://127.0.0.1:' + sink.address().port, token: 't', timeoutMs: 400 });
+        const t0 = Date.now();
+        await assert.rejects(() => slow.get('wct:t:a'), (e) => e.isStore === true && e.timeout === true);
+        await assert.rejects(() => slow.commit('wct:t:L', 'x', [{ op: 'set', key: 'wct:t:k', val: 'v', ex: 5 }], true), (e) => e.isStore && e.timeout);
+        assert.ok(Date.now() - t0 < 2000, 'two timeouts took ' + (Date.now() - t0) + ' ms');
+        sink.close();
+      });
+      await check('UpstashStore: a write whose reply is lost is not re-sent (no duplicate commit)', async () => {
+        let commits = 0, drop = true;
+        const proxy = http.createServer((req, res) => {
+          const chunks = []; req.on('data', (c) => chunks.push(c));
+          req.on('end', async () => {
+            const body = Buffer.concat(chunks);
+            const isCommit = body.toString().includes("~= ARGV[1] then return 0 end");
+            if (isCommit) commits++;
+            const r = await fetch(fake.url + req.url, { method: 'POST', headers: { authorization: req.headers.authorization, 'content-type': 'application/json' }, body });
+            const text = await r.text();
+            if (isCommit && drop) { drop = false; req.socket.destroy(); return; }      // executed, reply lost
+            res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(text);
+          });
+        });
+        await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+        const st = new UpstashStore({ url: 'http://127.0.0.1:' + proxy.address().port, token: fake.token });
+        const lk = await st.lock('wct:t:LL', 4000);
+        await assert.rejects(() => st.commit('wct:t:LL', lk.token, [{ op: 'set', key: 'wct:t:once', val: '1', ex: 30 }], true), (e) => e.isStore);
+        assert.strictEqual(commits, 1, 'sent exactly once');
+        assert.strictEqual(await st.get('wct:t:once'), '1', 'it did apply');
+        proxy.close();
+      });
       await check('UpstashStore: every key written by the tests has a TTL', async () => {
         const keys = await fake.redis('KEYS', '*');
         assert.ok(keys.length > 5);
         for (const k of keys) {
           assert.ok(k.indexOf('wct:') === 0, 'prefix ' + k);
-          const t = await fake.redis('TTL', k);
-          assert.ok(t > 0 && t <= MAX_TTL_SEC, k + ' ttl ' + t);
+          const t = await fake.redis('PTTL', k);           // ms: chat-budget keys live under a second
+          assert.ok(t > 0 && t <= MAX_TTL_SEC * 1000, k + ' pttl ' + t);
         }
       });
     } finally { await fake.stop(); }

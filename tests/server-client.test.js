@@ -187,6 +187,37 @@ function autoPlayer(sess, label) {
       h.close(); g.close();
     });
 
+    await check('lost reply on a lobby command: retried with its nonce -> ONE bot; chat is never auto-retried', async () => {
+      const t1 = browser(base);
+      const h = await t1.N.host({ name: 'Lou' });
+      t1.lostReplies = 1;                       // the server adds the bot, the reply is lost, the client retries
+      const r = await h.lobbyCmd({ type: 'addBot' });
+      assert.strictEqual(r.ok, true, r.error);
+      assert.strictEqual(h.view().seats.length, 2, 'one click, one bot');
+      const before = t1.requests.filter((x) => x.startsWith('POST')).length;
+      t1.lostReplies = 1;
+      const c = await h.say('hello once');
+      assert.strictEqual(c.ok, false, 'a lost chat reply is reported, not re-sent');
+      assert.strictEqual(t1.requests.filter((x) => x.startsWith('POST')).length - before, 1);
+      await sleep(1700);
+      await h.lobbyCmd({ type: 'rules', rules: {} });
+      assert.strictEqual(h.view().chat.filter((l) => l.text === 'hello once').length, 1, 'the line exists exactly once');
+      await h.leave();
+    });
+
+    await check('removed by the host: the guest session ends with view.kicked', async () => {
+      const t1 = browser(base), t2 = browser(base);
+      const h = await t1.N.host({ name: 'Kai' });
+      const g = await t2.N.join(h.code, { name: 'Out' });
+      let closed = null;
+      g.onChange((ev) => { if (ev && ev.closed) closed = ev; });
+      await h.lobbyCmd({ type: 'removeSeat', seat: 1 });
+      await until(() => closed, 8000, 'closed event');
+      assert.strictEqual(g.view().kicked, true); assert.strictEqual(closed.reason, 'kicked');
+      assert.deepStrictEqual(plain(t2.N.resumeInfo()), []);
+      await h.leave();
+    });
+
     await check('resume: explicit resumeInfo and saved credentials reclaim the seat; 3-arg join without resume does not', async () => {
       const t1 = browser(base), t2 = browser(base);
       const h = await t1.N.host({ name: 'Hana' });
@@ -261,6 +292,29 @@ function autoPlayer(sess, label) {
       await sleep(300);
       assert.ok(t1.requests.length > n1, 'polled right after becoming visible');
       await h.leave();
+    });
+    await check('a quiet spectator dropped by the server rejoins transparently (new identity, no "closed")', async () => {
+      const s2 = createDevServer({ timing: { botMs: 40, fastMs: 20, awayMs: 2500 }, noRateLimit: true });
+      await new Promise((r) => s2.listen(0, '127.0.0.1', r));
+      const b2 = 'http://127.0.0.1:' + s2.address().port;
+      try {
+        const t1 = browser(b2), t2 = browser(b2);
+        const h = await t1.N.host({ name: 'Bot host' });
+        await h.lobbyCmd({ type: 'addBot' }); await h.lobbyCmd({ type: 'addBot' });
+        await h.lobbyCmd({ type: 'start' });         // the host's page keeps polling (its writes prune quiet members)
+        const sp = await t2.N.join(h.code, { name: 'Watcher' });
+        const cid0 = sp.cid;
+        let closed = false;
+        sp.onChange((ev) => { if (ev && ev.closed) closed = true; });
+        t2.setHidden(true);                         // 5 s between polls: longer than the 2.5 s away time
+        await until(() => sp.cid !== cid0, 20000, 'rejoined with a new identity');
+        t2.setHidden(false);
+        await h.say('still there?');
+        await until(() => (sp.view().chat || []).some((l) => l.text === 'still there?'), 8000, 'still receiving the game');
+        assert.strictEqual(sp.view().you.cid, sp.cid);
+        assert.strictEqual(closed, false); assert.strictEqual(sp.mySeat(), null);
+        sp.close(); h.close();
+      } finally { await new Promise((r) => s2.close(r)); }
     });
   } finally {
     await new Promise((r) => server.close(r));

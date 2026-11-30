@@ -107,8 +107,14 @@ function vercelHelpers(req, res) {
       assert.strictEqual(s.ok, true); assert.ok(s.view.state);
       const a = (await call('POST', '/api/room', { op: 'act', code: h.code, cid: h.cid, secret: h.secret, action: { type: 'roll' }, nonce: 'abcdef123' })).json;
       assert.strictEqual(a.ok, true, JSON.stringify(a)); assert.strictEqual(a.view.state.seq, 1);
-      const p = (await call('GET', '/api/room?code=' + h.code + '&cid=' + g.cid + '&since=' + s.seq)).json;
+      const p = (await call('GET', '/api/room?code=' + h.code + '&cid=' + g.cid + '&since=' + s.seq, undefined, { 'x-wct-poll': g.pollToken })).json;
       assert.strictEqual(p.view.state.seq, 1); assert.ok(p.view.history.length === 1);
+      // another function instance (fresh handlers, same env) accepts the token: the key comes from env, not chance
+      const other = require('../server/lib/http').createHandlers({});
+      const tok2 = other.service().pollToken(h.code, g.cid);
+      assert.strictEqual(tok2, g.pollToken, 'poll tokens verify on every instance');
+      const noTok = await call('GET', '/api/room?code=' + h.code + '&cid=' + g.cid + '&since=0');
+      assert.strictEqual(noTok.status, 401);
       const keys = await fake.redis('KEYS', '*');
       for (const k of keys) { assert.ok(k.startsWith('wct:')); const t = await fake.redis('TTL', k); assert.ok(t > 0 && t <= 86400, k + ' ' + t); }
     });
@@ -119,6 +125,28 @@ function vercelHelpers(req, res) {
       assert.strictEqual(r.status, 413, r.text);
       r = await call('POST', '/api/room', 'hello', { 'content-type': 'text/plain' });
       assert.strictEqual(r.status, 415, r.text);
+    });
+    await check('stalled Upstash: every endpoint answers 503 + Retry-After in ~2.5 s (no hang until the platform timeout)', async () => {
+      const { UpstashStore } = require('../server/lib/store');
+      const { createHandlers } = require('../server/lib/http');
+      const sink = http.createServer(() => { /* accept, never answer */ });
+      await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+      const api = createHandlers({ store: new UpstashStore({ url: 'http://127.0.0.1:' + sink.address().port, token: 'x' }), noRateLimit: true });
+      const srv = http.createServer(async (req, res) => { await vercelHelpers(req, res); const fn = { '/api/health': api.health, '/api/room': api.room }[req.url.split('?')[0]]; await fn(req, res); });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const b = 'http://127.0.0.1:' + srv.address().port;
+      const tok = api.service().pollToken('ABCD', 'cabcdefghijkl');
+      const timed = async (p) => { const t0 = Date.now(); const r = await p; return { r, ms: Date.now() - t0, text: await r.text() }; };
+      const [poll, create, health] = await Promise.all([
+        timed(fetch(b + '/api/room?code=ABCD&cid=cabcdefghijkl&since=0', { headers: { 'x-wct-poll': tok } })),
+        timed(fetch(b + '/api/room', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'create', profile: { name: 'A' } }) })),
+        timed(fetch(b + '/api/health'))]);
+      for (const x of [poll, create]) {
+        assert.strictEqual(x.r.status, 503, x.text); assert.strictEqual(x.r.headers.get('retry-after'), '2');
+        assert.ok(x.ms < 4000, 'fails fast: ' + x.ms + ' ms'); assert.strictEqual(JSON.parse(x.text).unavailable, true);
+      }
+      assert.strictEqual(health.r.status, 200); assert.strictEqual(JSON.parse(health.text).store, false); assert.ok(health.ms < 4000);
+      srv.close(); sink.close();
     });
   } finally {
     await new Promise((r) => server.close(r));

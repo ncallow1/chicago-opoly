@@ -5,7 +5,18 @@
  * so other sites can neither read responses nor pass a preflight). */
 const crypto = require('crypto');
 const { createService, ApiError, VERSION, errText } = require('./rooms');
-const { storeFromEnv } = require('./store');
+const { storeFromEnv, configFromEnv } = require('./store');
+
+// Poll-token key: WCT_POLL_KEY if set, else derived from the Redis token (same on every Vercel instance), else random
+// (single-process dev/test servers).
+function pollKeyFromEnv(env) {
+  env = env || process.env;
+  const k = String(env.WCT_POLL_KEY || '').trim();
+  if (k.length >= 16) return k;
+  const cfg = configFromEnv(env);
+  if (cfg) return crypto.createHash('sha256').update('wct-poll-key|' + cfg.token).digest();
+  return crypto.randomBytes(32);
+}
 
 const MAX_BODY = 16 * 1024;
 const BODY_TIMEOUT_MS = 8000;
@@ -112,7 +123,12 @@ function route(methods, fn) {
       if (e instanceof ApiError) {
         const out = Object.assign({ ok: false, error: e.message }, e.extra || {});
         if (e.status === 429 && e.extra && e.extra.retryAfter) res.setHeader('Retry-After', String(e.extra.retryAfter));
+        if (e.status === 503) res.setHeader('Retry-After', '1');
         send(res, e.status, out);
+      } else if (e && e.isStore) {            // Redis timed out / unreachable / refused: fail fast and cleanly
+        console.error('[wct] ' + req.method + ' ' + String(req.url || '').split('?')[0] + ' store failure: ' + errText(e));
+        res.setHeader('Retry-After', '2');
+        send(res, 503, { ok: false, error: 'The game server is not responding right now. Please try again in a moment.', unavailable: true });
       } else {
         const id = crypto.randomBytes(4).toString('hex');
         console.error('[wct] ' + id + ' ' + req.method + ' ' + String(req.url || '').split('?')[0] + ' failed: ' + errText(e));
@@ -122,9 +138,15 @@ function route(methods, fn) {
   };
 }
 
-// opts: { store?: Store|null (default: Upstash from env), now?: () => ms, timing?: {...}, noRateLimit?: bool }
+function noQuery(req) {                    // keeps the CDN cache key fixed: /api/open?bust=1 must not reach Redis
+  if (String(req.url || '').indexOf('?') >= 0) throw new ApiError(400, 'This endpoint takes no query parameters.');
+}
+
+// opts: { store?: Store|null (default: Upstash from env), now?: () => ms, timing?: {...}, noRateLimit?: bool,
+//         pollKey?: string|Buffer (default: from env, see pollKeyFromEnv) }
 function createHandlers(opts) {
-  opts = opts || {};
+  opts = Object.assign({}, opts || {});
+  if (!opts.pollKey) opts.pollKey = pollKeyFromEnv(process.env);
   let svc = null;
   function service() {
     if (svc) return svc;
@@ -139,17 +161,19 @@ function createHandlers(opts) {
     return s;
   }
   const health = route(['GET', 'HEAD'], async function (req, res) {
+    noQuery(req);
     const s = service();
     const out = s ? await s.health() : { ok: true, store: false, version: VERSION };
     if (req.method === 'HEAD') { res.statusCode = 200; res.setHeader('Cache-Control', 'no-store'); res.end(); return; }
     send(res, 200, out, out.store ? 'public, max-age=0, s-maxage=10' : 'no-store');
   });
   const open = route(['GET'], async function (req, res) {
+    noQuery(req);
     send(res, 200, await need().open(), 'public, max-age=0, s-maxage=2, stale-while-revalidate=4');
   });
   const room = route(['GET', 'POST'], async function (req, res) {
     const s = need();
-    if (req.method === 'GET') { send(res, 200, await s.poll(parseQuery(req.url))); return; }
+    if (req.method === 'GET') { send(res, 200, await s.poll(parseQuery(req.url), header(req, 'x-wct-poll'))); return; }
     if (!sameOrigin(req)) throw new ApiError(403, 'Cross-site requests are not allowed.');
     const body = await readJson(req);
     if (!isObj(body) || typeof body.op !== 'string') throw new ApiError(400, 'Missing "op".');
@@ -160,7 +184,7 @@ function createHandlers(opts) {
       case 'join': out = await s.join(body, ip); break;
       case 'lobby': out = await s.lobby(body); break;
       case 'act': out = await s.act(body); break;
-      case 'say': out = await s.say(body); break;
+      case 'say': out = await s.say(body, header(req, 'x-wct-poll')); break;
       case 'leave': out = await s.leave(body); break;
       default: throw new ApiError(400, 'Unknown op.');
     }
@@ -172,4 +196,4 @@ function createHandlers(opts) {
 let defaults = null;
 function handlers() { if (!defaults) defaults = createHandlers(); return defaults; }
 
-module.exports = { createHandlers: createHandlers, handlers: handlers, MAX_BODY: MAX_BODY, sameOrigin: sameOrigin, readJson: readJson };
+module.exports = { createHandlers: createHandlers, handlers: handlers, MAX_BODY: MAX_BODY, sameOrigin: sameOrigin, readJson: readJson, pollKeyFromEnv: pollKeyFromEnv };

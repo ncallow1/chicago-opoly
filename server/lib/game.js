@@ -1,8 +1,11 @@
 'use strict';
 /* Game glue for the server: loads the shared browser modules (js/data.js, js/engine.js, js/ai.js) into
  * globalThis.CHI, applies actions with the app-level house rules (time limit after endTurn), and picks the
- * one action a computer seat / an idle or departed human seat takes when the server steps the game.
- * The never-stall fallback list mirrors js/app.js so a seat can never freeze the table. */
+ * one action a computer seat / an idle, away or departed human seat takes when the server steps the game.
+ * The never-stall fallback list mirrors js/app.js so a seat can never freeze the table.
+ * Every engine action gets a fresh crypto seed (state.rng) first: the engine's 32-bit PRNG must never run on
+ * long enough for anyone to reconstruct it from public dice rolls. */
+const crypto = require('crypto');
 
 let CHI = null, loadError = null;
 function load() {
@@ -29,8 +32,9 @@ const MAX_SEATS = 6;
 const TIMING = Object.freeze({
   botMs: 650,       // between computer moves while a human is still playing
   fastMs: 250,      // once only computer players are left
-  idleMs: 60000,    // idle human seat: auto-play one action after 60 s without any applied action
-  leftMs: 3000,     // a seat whose player pressed Leave mid-game: auto-play after 3 s
+  idleMs: 60000,    // idle human seat (still polling): auto-play one action after 60 s without any applied action
+  leftMs: 3000,     // a seat whose player pressed Leave, or is away: auto-play after 3 s
+  awayMs: 30000,    // a seated human whose browser has not polled for this long counts as away
   stuckMs: 5000     // back-off when no legal move could be found (should never happen)
 });
 function timingOf(t) { return t || TIMING; }
@@ -66,10 +70,17 @@ function createGame(seats, rules, now, seed) {
   });
 }
 
-// Engine apply + the time-limit house rule (checked after every successful endTurn, like js/app.js).
+function freshRng() { return crypto.randomBytes(4).readUInt32LE(0); }
+function reseeded(st) {
+  const c = {};
+  for (const k in st) if (Object.prototype.hasOwnProperty.call(st, k)) c[k] = st[k];
+  c.rng = freshRng();
+  return c;
+}
+// Engine apply (freshly seeded) + the time-limit house rule (checked after every successful endTurn, like js/app.js).
 function applyRules(st, pid, action, now) {
   let res;
-  try { res = E().applyAction(st, pid, action); } catch (e) { res = { ok: false, error: 'The rules engine hit an error' }; }
+  try { res = E().applyAction(reseeded(st), pid, action); } catch (e) { res = { ok: false, error: 'The rules engine hit an error' }; }
   if (!res || !res.ok || !res.state) return { ok: false, error: (res && res.error) || 'That move is not allowed right now' };
   let next = res.state, events = (next.events || []).slice();
   if (action.type === 'endTurn' && next.phase !== 'gameOver' && next.options && typeof next.options.endsAt === 'number' &&
@@ -77,7 +88,7 @@ function applyRules(st, pid, action, now) {
     let cp = null;
     try { cp = E().currentPlayer(next); } catch (e) { cp = null; }
     let r2 = null;
-    try { r2 = E().applyAction(next, cp ? cp.id : pid, { type: 'endGame', reason: 'time' }); } catch (e) { r2 = null; }
+    try { r2 = E().applyAction(reseeded(next), cp ? cp.id : pid, { type: 'endGame', reason: 'time' }); } catch (e) { r2 = null; }
     if (r2 && r2.ok && r2.state) { next = r2.state; events = events.concat(next.events || []); }
   }
   return { ok: true, state: next, events: events };
@@ -119,7 +130,24 @@ function memberOfSeat(room, i) {
 }
 // { kind: 'bot'|'idle'|'left', at, pid, seat } or null when nothing is waiting on an automatic step.
 const STUCK_GIVE_UP = 6;           // after this many failed automatic steps in a row, stop trying (host can end the game)
-function nextAuto(room, timing) {
+// When did this member's browser last poll? presence = Map(cid -> ms) from wct:seen; a member who never polled
+// counts from joining. Without presence data (null) nobody is treated as away.
+function lastSeen(room, cid, presence) {
+  if (!presence) return Infinity;
+  const v = cid ? presence.get(cid) : undefined;
+  if (typeof v === 'number') return v;
+  const m = cid ? room.members[cid] : null;
+  return m && typeof m.joinedAt === 'number' ? m.joinedAt : 0;
+}
+function isAway(room, cid, presence, t, timing) {
+  const m = cid ? room.members[cid] : null;
+  return !m || !!m.left || lastSeen(room, cid, presence) + timingOf(timing).awayMs <= t;
+}
+// The next automatic step: { kind: 'bot'|'idle'|'left'|'away', at, show, pid, seat } or null.
+//   at    when a poll should step (for a present human: the earlier of the 60 s idle deadline and the moment they
+//         would count as away if they stop polling - the step then re-checks presence before acting)
+//   show  the deadline to show players (autoPlayAt): the idle deadline while the player is here, else the quick one
+function nextAuto(room, timing, presence, t) {
   const T = timingOf(timing);
   if (!room.started || room.closed || !room.state || room.state.phase === 'gameOver') return null;
   if ((room.stuck | 0) >= STUCK_GIVE_UP) return null;
@@ -129,14 +157,18 @@ function nextAuto(room, timing) {
   if (i < 0) return null;
   const seat = room.seats[i] || {}, p = st.players[i];
   const base = (room.lastActAt || 0) + (room.stuck ? T.stuckMs : 0);
-  if (seat.bot || p.isBot) return { kind: 'bot', at: base + (onlyBotsLeft(st) ? T.fastMs : T.botMs), pid: pid, seat: i };
-  const m = memberOfSeat(room, i);
-  if (m && m.left) return { kind: 'left', at: base + T.leftMs, pid: pid, seat: i };
-  return { kind: 'idle', at: base + T.idleMs, pid: pid, seat: i };
+  if (seat.bot || p.isBot) { const at = base + (onlyBotsLeft(st) ? T.fastMs : T.botMs); return { kind: 'bot', at: at, show: null, pid: pid, seat: i }; }
+  const m = memberOfSeat(room, i), quick = base + T.leftMs, idle = base + T.idleMs;
+  if (!m || m.left) return { kind: 'left', at: quick, show: quick, pid: pid, seat: i };
+  const awayFrom = lastSeen(room, seat.cid, presence) + T.awayMs;
+  const now = typeof t === 'number' ? t : -Infinity;
+  if (awayFrom <= now) { const at = Math.max(quick, awayFrom); return { kind: 'away', at: at, show: at, pid: pid, seat: i }; }
+  if (awayFrom < idle) return { kind: 'away', at: Math.max(quick, awayFrom), show: idle, pid: pid, seat: i, check: true };
+  return { kind: 'idle', at: idle, show: idle, pid: pid, seat: i };
 }
-function autoPlayAt(room, timing) {
-  const n = nextAuto(room, timing);
-  return n && n.kind !== 'bot' ? n.at : null;
+function autoPlayAt(room, timing, presence, t) {
+  const n = nextAuto(room, timing, presence, t);
+  return n && n.kind !== 'bot' ? n.show : null;
 }
 
 /* ------------------------------------------------------------------ one automatic step */
@@ -149,8 +181,8 @@ function botMemo(room, pid) {
 }
 // Picks and applies ONE action for the seat whose decision the game waits on. Mutates room.botTurn/botMemo.
 // Returns { ok, state, events, action, pid, kind } or { ok:false }.
-function autoStep(room, now, timing) {
-  const nxt = nextAuto(room, timing);
+function autoStep(room, now, timing, presence) {
+  const nxt = nextAuto(room, timing, presence, now);
   if (!nxt) return { ok: false, error: 'Nothing to do' };
   const st = room.state, pid = nxt.pid, kind = nxt.kind, A = AI();
   const tkey = st.turn + '/' + (st.round || 0);
@@ -216,5 +248,6 @@ module.exports = {
   MAX_SEATS: MAX_SEATS, TIMING: TIMING,
   publicState: publicState, createGame: createGame, applyRules: applyRules, fallbackActions: fallbackActions,
   whoMustAct: whoMustAct, playerIndex: playerIndex, nextAuto: nextAuto, autoPlayAt: autoPlayAt, autoStep: autoStep,
+  isAway: isAway, lastSeen: lastSeen, freshRng: freshRng,
   botSeat: botSeat, humanSeat: humanSeat
 };

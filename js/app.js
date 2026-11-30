@@ -538,7 +538,7 @@
       if (ad.v && ad.v.closed && !ad.closedSeen) {
         ad.closedSeen = true; ad.ended = true; save();
         if (ad.st && ad.st.phase === 'gameOver') { core.refresh(); return; }    // keep the results on screen
-        core.ended(ad, ad.v.gone ? 'That game has ended or expired.' : 'The host closed this game.');
+        core.ended(ad, ad.v.kicked ? 'The host removed you from the table.' : (ad.v.gone ? 'That game has ended or expired.' : 'The host closed this game.'));
         return;
       }
       if (ev && ev.waiting) toast('The server has not confirmed your move yet. Still trying…', 'info');

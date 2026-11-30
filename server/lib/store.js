@@ -11,12 +11,19 @@
  *   incr(key, exSec) -> number              (TTL set when the counter is created)
  *   zadd(key, score, member, exSec)         (also refreshes the key's TTL)
  *   zrangeByScore(key, min, max) -> [member] zrem(key, member)   zremrangebyscore(key, min, max)
+ *   zscores(key, minScore) -> Map(member -> score)          members scored >= minScore
  *   lock(lockKey, ms, readKey?) -> {token, val} | null     SET NX PX, and (atomically) GET readKey
  *   unlock(lockKey, token) -> bool                          deletes the lock only if we still own it
  *   commit(lockKey, token, ops, release) -> bool            fenced batch: applied only while we hold the lock
  *   batch(ops)                                              same ops, no lock check
+ *   gate(memberKey, gapMs, roomKey, limit, windowMs) -> 0 ok | 1 member too soon | 2 room over its limit
  *   ping() -> bool
  * ops: {op:'set', key, val, ex} | {op:'del', key} | {op:'zadd', key, score, member, ex} | {op:'zrem', key, member}
+ *
+ * Upstash failure handling: every command has a 2.5 s timeout (function-form AbortSignal: a plain pre-aborted
+ * signal would make @upstash/redis return a fake empty result). The client never retries by itself (a lost reply to
+ * a write script must not run it twice); only idempotent reads are retried once here, after a fast network error.
+ * Failures surface as StoreError (err.isStore) -> the API answers 503 + Retry-After.
  */
 const crypto = require('crypto');
 
@@ -38,7 +45,19 @@ function checkOps(ops) {
     else if (o.op !== 'del' && o.op !== 'zrem') throw new Error('store: bad op ' + o.op);
   });
 }
+function checkPx(ms) {
+  if (typeof ms !== 'number' || !isFinite(ms) || Math.floor(ms) !== ms || ms < 1 || ms > MAX_TTL_SEC * 1000) throw new Error('store: bad PX ' + ms);
+}
 function newToken() { return crypto.randomBytes(12).toString('base64url'); }
+
+// A failure of the backing store (timeout, network, Upstash limit/error) as opposed to a bug in our code.
+class StoreError extends Error {
+  constructor(cause) {
+    const timeout = !!(cause && (cause.name === 'TimeoutError' || cause.name === 'AbortError'));
+    super('store ' + (timeout ? 'timeout' : 'error') + ': ' + String((cause && cause.message) || cause || '').split(', command was:')[0].slice(0, 160));
+    this.isStore = true; this.timeout = timeout;
+  }
+}
 
 /* ================================================================== in-memory */
 class MemoryStore {
@@ -112,6 +131,23 @@ class MemoryStore {
     if (!z.v.size) this.map.delete(key);
     return n;
   }
+  async zscores(key, minScore) {
+    checkKey(key); await this._tick();
+    const z = this._zset(key, false), out = new Map();
+    if (z) z.v.forEach(function (s, m) { if (s >= minScore) out.set(m, s); });
+    return out;
+  }
+  async gate(memberKey, gapMs, roomKey, limit, windowMs) {
+    checkKey(memberKey); checkKey(roomKey); checkPx(gapMs); checkPx(windowMs);
+    await this._tick();
+    if (this._e(memberKey)) return 1;
+    const e = this._e(roomKey);
+    const n = (e ? parseInt(e.v, 10) || 0 : 0) + 1;
+    this.map.set(roomKey, { t: 'str', v: String(n), exp: e ? e.exp : this.now() + windowMs });
+    if (n > limit) return 2;
+    this.map.set(memberKey, { t: 'str', v: '1', exp: this.now() + gapMs });
+    return 0;
+  }
   async lock(lockKey, ms, readKey) {
     checkKey(lockKey); if (readKey) checkKey(readKey);
     await this._tick();
@@ -173,6 +209,14 @@ const SCRIPTS = {
     'return {1, v}'
   ].join('\n'),
   unlock: "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end\nreturn 0",
+  gate: [
+    "if redis.call('EXISTS', KEYS[1]) == 1 then return 1 end",
+    "local n = redis.call('INCR', KEYS[2])",
+    "if redis.call('PTTL', KEYS[2]) < 0 then redis.call('PEXPIRE', KEYS[2], ARGV[3]) end",
+    'if n > tonumber(ARGV[2]) then return 2 end',
+    "redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])",
+    'return 0'
+  ].join('\n'),
   incr: [
     "local n = redis.call('INCR', KEYS[1])",
     "if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end",
@@ -197,20 +241,34 @@ function scoreArg(x) { return x === Infinity ? '+inf' : (x === -Infinity ? '-inf
 class UpstashStore {
   constructor(cfg) {
     const Redis = cfg.Redis || require('@upstash/redis').Redis;
+    const timeoutMs = cfg.timeoutMs || 2500;
     this.r = new Redis({
       url: cfg.url, token: cfg.token,
       automaticDeserialization: false,     // we store JSON strings ourselves; never let "123" come back as a number
       enableTelemetry: false,
-      retry: { retries: 2, backoff: function (n) { return 40 * (n + 1); } }
+      retry: false,                        // never re-send a request by itself (see header)
+      signal: function () { return AbortSignal.timeout(timeoutMs); }
     });
     this.ops = 0;
   }
-  async get(key) { checkKey(key); this.ops++; const v = await this.r.get(key); return v == null ? null : String(v); }
+  async _do(fn, idempotent) {
+    this.ops++;
+    try { return await fn(); }
+    catch (e) {
+      const timeout = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+      const network = e && e.name === 'TypeError';         // fetch failed fast (connection refused / reset)
+      if (idempotent && network && !timeout) {
+        this.ops++;
+        try { return await fn(); } catch (e2) { throw new StoreError(e2); }
+      }
+      throw new StoreError(e);
+    }
+  }
+  async get(key) { checkKey(key); const v = await this._do(() => this.r.get(key), true); return v == null ? null : String(v); }
   async mget(keys) {
     keys.forEach(checkKey);
     if (!keys.length) return [];
-    this.ops++;
-    const v = await this.r.mget(...keys);
+    const v = await this._do(() => this.r.mget(...keys), true);
     return (Array.isArray(v) ? v : []).map(function (x) { return x == null ? null : String(x); });
   }
   async set(key, val, opts) {
@@ -218,42 +276,49 @@ class UpstashStore {
     const o = {};
     if (opts.px) { checkEx(Math.ceil(opts.px / 1000)); o.px = opts.px; } else { checkEx(opts.ex); o.ex = opts.ex; }
     if (opts.nx) o.nx = true;
-    this.ops++;
-    return (await this.r.set(key, String(val), o)) === 'OK';
+    return (await this._do(() => this.r.set(key, String(val), o), false)) === 'OK';
   }
-  async del(key) { checkKey(key); this.ops++; return num(await this.r.del(key)) || 0; }
-  async incr(key, ex) { checkKey(key); checkEx(ex); this.ops++; return num(await this.r.eval(SCRIPTS.incr, [key], [String(ex)])); }
+  async del(key) { checkKey(key); return num(await this._do(() => this.r.del(key), false)) || 0; }
+  async incr(key, ex) { checkKey(key); checkEx(ex); return num(await this._do(() => this.r.eval(SCRIPTS.incr, [key], [String(ex)]), false)); }
   async zadd(key, score, member, ex) { return this.batch([{ op: 'zadd', key: key, score: score, member: member, ex: ex }]); }
   async zrangeByScore(key, min, max) {
-    checkKey(key); this.ops++;
-    const v = await this.r.zrange(key, scoreArg(min), scoreArg(max), { byScore: true });
+    checkKey(key);
+    const v = await this._do(() => this.r.zrange(key, scoreArg(min), scoreArg(max), { byScore: true }), true);
     return (Array.isArray(v) ? v : []).map(String);
   }
-  async zrem(key, member) { checkKey(key); this.ops++; return num(await this.r.zrem(key, String(member))) || 0; }
-  async zremrangebyscore(key, min, max) { checkKey(key); this.ops++; return num(await this.r.zremrangebyscore(key, scoreArg(min), scoreArg(max))) || 0; }
+  async zscores(key, minScore) {
+    checkKey(key);
+    const v = await this._do(() => this.r.zrange(key, scoreArg(minScore), '+inf', { byScore: true, withScores: true }), true);
+    const out = new Map(), a = Array.isArray(v) ? v : [];
+    for (let i = 0; i + 1 < a.length; i += 2) out.set(String(a[i]), Number(a[i + 1]));
+    return out;
+  }
+  async zrem(key, member) { checkKey(key); return num(await this._do(() => this.r.zrem(key, String(member)), false)) || 0; }
+  async zremrangebyscore(key, min, max) { checkKey(key); return num(await this._do(() => this.r.zremrangebyscore(key, scoreArg(min), scoreArg(max)), false)) || 0; }
+  async gate(memberKey, gapMs, roomKey, limit, windowMs) {
+    checkKey(memberKey); checkKey(roomKey); checkPx(gapMs); checkPx(windowMs);
+    return num(await this._do(() => this.r.eval(SCRIPTS.gate, [memberKey, roomKey], [String(gapMs), String(limit), String(windowMs)]), false));
+  }
   async lock(lockKey, ms, readKey) {
     checkKey(lockKey); if (readKey) checkKey(readKey);
     const token = newToken();
-    this.ops++;
-    const res = await this.r.eval(SCRIPTS.lock, readKey ? [lockKey, readKey] : [lockKey], [token, String(Math.max(1, Math.floor(ms)))]);
+    const res = await this._do(() => this.r.eval(SCRIPTS.lock, readKey ? [lockKey, readKey] : [lockKey], [token, String(Math.max(1, Math.floor(ms)))]), false);
     if (!Array.isArray(res) || num(res[0]) !== 1) return null;
     return { token: token, val: res.length > 1 && res[1] != null ? String(res[1]) : null };
   }
-  async unlock(lockKey, token) { checkKey(lockKey); this.ops++; return num(await this.r.eval(SCRIPTS.unlock, [lockKey], [String(token)])) === 1; }
+  async unlock(lockKey, token) { checkKey(lockKey); return num(await this._do(() => this.r.eval(SCRIPTS.unlock, [lockKey], [String(token)]), false)) === 1; }
   async commit(lockKey, token, ops, release) {
     checkKey(lockKey); checkOps(ops);
     const x = opsArgs(ops);
-    this.ops++;
-    const res = await this.r.eval(SCRIPTS.commit, [lockKey].concat(x.keys), [String(token), release ? '1' : '0'].concat(x.args));
+    const res = await this._do(() => this.r.eval(SCRIPTS.commit, [lockKey].concat(x.keys), [String(token), release ? '1' : '0'].concat(x.args)), false);
     return num(res) === 1;
   }
   async batch(ops) {
     checkOps(ops);
     const x = opsArgs(ops);
-    this.ops++;
-    return num(await this.r.eval(SCRIPTS.batch, x.keys, x.args)) === 1;
+    return num(await this._do(() => this.r.eval(SCRIPTS.batch, x.keys, x.args), false)) === 1;
   }
-  async ping() { this.ops++; const v = await this.r.ping(); return String(v).toUpperCase() === 'PONG'; }
+  async ping() { const v = await this._do(() => this.r.ping(), true); return String(v).toUpperCase() === 'PONG'; }
 }
 
 /* ================================================================== configuration */
@@ -277,7 +342,7 @@ function storeFromEnv() {
 }
 
 module.exports = {
-  PREFIX: PREFIX, MAX_TTL_SEC: MAX_TTL_SEC, SCRIPTS: SCRIPTS,
+  PREFIX: PREFIX, MAX_TTL_SEC: MAX_TTL_SEC, SCRIPTS: SCRIPTS, StoreError: StoreError,
   MemoryStore: MemoryStore, UpstashStore: UpstashStore,
   configFromEnv: configFromEnv, storeFromEnv: storeFromEnv
 };

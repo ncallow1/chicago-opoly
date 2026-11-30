@@ -55,13 +55,15 @@ async function startApi(kind, extra) {
     post: (body, headers) => call('POST', '/api/room', body, headers),
     get: (path) => call('GET', path),
     advance: (ms) => { clock.t += ms; },
+    // chat budget keys expire on Redis' own clock: against real Redis, also let real time pass
+    chatWait: async (ms) => { clock.t += ms; if (kind === 'upstash') await new Promise((r) => setTimeout(r, ms)); },
     close: async () => { await new Promise((r) => server.close(r)); if (fake) await fake.stop(); }
   };
 }
 
 class Client {
   constructor(api, res) {
-    this.api = api; this.code = res.code; this.cid = res.cid; this.secret = res.secret;
+    this.api = api; this.code = res.code; this.cid = res.cid; this.secret = res.secret; this.pollToken = res.pollToken;
     this.since = -1; this.view = null; this.seenS = new Set(); this.applied = 0;
     this.absorb(res);
   }
@@ -72,18 +74,19 @@ class Client {
   }
   get pid() { return this.view && this.view.you.pid; }
   async poll(extra) {
-    const r = await this.api.get('/api/room?code=' + this.code + '&cid=' + this.cid + '&since=' + this.since + (extra || ''));
+    const r = await this.api.call('GET', '/api/room?code=' + this.code + '&cid=' + this.cid + '&since=' + this.since + (extra || ''), undefined, this.hdr());
     if (r.status === 200) this.absorb(r.json);
     return r;
   }
   creds(extra) { return Object.assign({ code: this.code, cid: this.cid, secret: this.secret }, extra); }
+  hdr() { return { 'x-wct-poll': this.pollToken }; }
   async act(action, nonce) {
     const r = await this.api.post(this.creds({ op: 'act', action: action, nonce: nonce || nonceOf(), since: this.since }));
     if (r.status === 200) this.absorb(r.json);
     return r;
   }
-  lobby(cmd) { return this.api.post(this.creds({ op: 'lobby', cmd: cmd })).then((r) => { if (r.status === 200) this.absorb(r.json); return r; }); }
-  say(text) { return this.api.post(this.creds({ op: 'say', text: text, since: this.since })).then((r) => { if (r.status === 200) this.absorb(r.json); return r; }); }
+  lobby(cmd, nonce) { return this.api.post(this.creds({ op: 'lobby', cmd: cmd, nonce: nonce })).then((r) => { if (r.status === 200) this.absorb(r.json); return r; }); }
+  say(text) { return this.api.post(this.creds({ op: 'say', text: text, since: this.since }), this.hdr()).then((r) => { if (r.status === 200) this.absorb(r.json); return r; }); }
   leave() { return this.api.post(this.creds({ op: 'leave' })); }
 }
 async function create(api, name, token) {
@@ -113,6 +116,13 @@ async function playTurnIfMine(c) {
     if (r.json.ok) { c.applied++; return true; }
   }
   throw new Error('no legal action found for ' + c.pid + ' in phase ' + st.phase);
+}
+// Let simulated time pass while the given clients keep polling (so they count as present), 4 s per step.
+async function passTime(api, ms, clients) {
+  while (ms > 0) {
+    const d = Math.min(4000, ms); api.advance(d); ms -= d;
+    for (const c of clients) await c.poll('&seen=1');
+  }
 }
 let nonceN = 0;
 function nonceOf() { return 'n' + (++nonceN).toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -146,7 +156,9 @@ async function suite(kind) {
       assert.strictEqual(g1.view.seats[1].name, 'Noah 2', 'names are made unique');
       assert.notStrictEqual(g1.view.seats[1].token, 'hotdog', 'tokens are made unique');
       assert.strictEqual(g1.view.you.isHost, false);
-      assert.ok(!JSON.stringify(g1.view).includes(g2.cid), "a view never contains another member's cid");
+      assert.ok(!JSON.stringify(g1.view).includes(g2.cid) && !JSON.stringify(g1.view).includes(host.cid), "a view never contains another member's cid");
+      assert.strictEqual(g1.view.hostCid, undefined); assert.strictEqual(g1.view.hostSeat, 0); assert.strictEqual(g1.view.seats[0].host, true);
+      assert.ok(typeof host.pollToken === 'string' && host.pollToken.length === 43 && host.pollToken !== g1.pollToken);
       assert.ok(!JSON.stringify(g1.view).includes(host.secret) && !JSON.stringify(g1.view).includes('"th"'), 'no secrets or hashes in views');
       const o = await api.get('/api/open');
       assert.strictEqual(o.status, 200);
@@ -239,7 +251,10 @@ async function suite(kind) {
       assert.strictEqual(r.json.ok, true, r.text);
       r = await g1.say('again');
       assert.strictEqual(r.json.ok, false); assert.match(r.json.error, /Slow down/);
-      api.advance(1000);
+      await api.chatWait(1000);
+      r = await g1.say('still too soon');
+      assert.strictEqual(r.json.ok, false, 'one line per 1.5 s per member');
+      await api.chatWait(600);
       r = await g1.say('x'.repeat(200));
       assert.strictEqual(r.json.ok, true);
       r = await g1.say('   ');
@@ -268,13 +283,13 @@ async function suite(kind) {
     });
 
     await check('lock contention: 12 parallel writes all land exactly once', async () => {
-      api.advance(5000);
+      await api.chatWait(1600);
       const st0 = (await host.poll('&full=1'), host.view);
       const chat0 = st0.chat.length ? st0.chat[st0.chat.length - 1].n : 0;
       const members = [host, g1, g2, spec];
       const reqs = [];
-      for (let k = 0; k < 3; k++) for (const m of members) reqs.push(api.post(m.creds({ op: 'say', text: m.cid.slice(-4) + '#' + k })).then((r) => r));
-      // say has a 600 ms per-member gap: only the first per member succeeds; the rest must be refused, not lost or doubled
+      for (let k = 0; k < 3; k++) for (const m of members) reqs.push(api.post(m.creds({ op: 'say', text: m.cid.slice(-4) + '#' + k }), m.hdr()));
+      // say has a 1.5 s per-member gap: only the first per member succeeds; the rest must be refused, not lost or doubled
       const res = await Promise.all(reqs);
       res.forEach((r) => assert.strictEqual(r.status, 200, r.text));
       await host.poll('&full=1');
@@ -306,6 +321,7 @@ async function suite(kind) {
         assert.strictEqual(r.status, 503); assert.strictEqual(r.json.busy, true);
         assert.ok(Date.now() - t0 >= 250, 'waited for the lock');
         await api2.store.unlock('wct:lock:' + h.code, lk.token);
+        await api2.chatWait(1600);                      // the refused line still used this member's chat budget
         const r2 = await h.say('free');
         assert.strictEqual(r2.json.ok, true);
       } finally { await api2.close(); }
@@ -352,9 +368,10 @@ async function suite(kind) {
       const sameHost = new URL(api.base).host;
       r = await api.post({ op: 'create', profile: { name: 'Ok' } }, { origin: 'http://' + sameHost, 'sec-fetch-site': 'same-origin' });
       assert.strictEqual(r.status, 200);
-      r = await api.get('/api/room?code=ZZZZ&cid=cabcdefghijkl&since=0');
+      const svc = api.server.api.service();
+      r = await api.call('GET', '/api/room?code=ZZZZ&cid=cabcdefghijkl&since=0', undefined, { 'x-wct-poll': svc.pollToken('ZZZZ', 'cabcdefghijkl') });
       assert.strictEqual(r.status, 404); assert.strictEqual(r.json.gone, true);
-      r = await api.get('/api/room?code=' + host.code + '&cid=cnotamember00&since=0');
+      r = await api.call('GET', '/api/room?code=' + host.code + '&cid=cnotamember00&since=0', undefined, { 'x-wct-poll': svc.pollToken(host.code, 'cnotamember00') });
       assert.strictEqual(r.status, 403);
       r = await api.post({ op: 'act', code: 'ZZZZ', cid: host.cid, secret: host.secret, action: { type: 'roll' } });
       assert.strictEqual(r.status, 404);
@@ -382,15 +399,20 @@ async function suite(kind) {
       assert.strictEqual(r.status, 410);
     });
 
-    await check('kick: removed guest becomes a spectator and cannot retake a seat with its credentials', async () => {
+    await check('kick: the removed guest leaves the room (member slot freed) and cannot come back on its credentials', async () => {
       const h = await create(api, 'Kim', 'hotdog');
       const a = await join(api, h.code, 'Ann', 'pizza');
       await h.lobby({ type: 'removeSeat', seat: 1 });
-      await a.poll();
-      assert.strictEqual(a.view.you.seat, null); assert.strictEqual(a.view.you.kicked, true);
-      const again = await join(api, h.code, 'Ann', 'pizza', { cid: a.cid, secret: a.secret });
-      assert.strictEqual(again.view.you.seat, null);
-      assert.strictEqual(again.view.seats.length, 1);
+      const raw = JSON.parse(await api.store.get('wct:room:' + h.code));
+      assert.strictEqual(raw.members[a.cid], undefined, 'member deleted');
+      let r = await a.poll();
+      assert.strictEqual(r.status, 403); assert.strictEqual(r.json.kicked, true);
+      r = await api.post({ op: 'join', code: h.code, profile: { name: 'Ann' }, cid: a.cid, secret: a.secret });
+      assert.strictEqual(r.status, 403); assert.strictEqual(r.json.kicked, true);
+      r = await a.say('let me in');
+      assert.strictEqual(r.status, 403);
+      await h.poll();
+      assert.strictEqual(h.view.seats.length, 1);
       await h.leave();
     });
 
@@ -420,18 +442,18 @@ async function suite(kind) {
       await a.poll();
       assert.strictEqual(a.view.autoPlayAt, start + 60000);
       assert.strictEqual(h.view.autoPlayAt, start + 60000);
-      api.advance(59000);
-      let r = await a.poll();
-      assert.strictEqual(r.json.unchanged, true, 'nothing before 60 s');
+      await passTime(api, 59000, [h, a]);           // both browsers keep polling: present but idle
+      assert.strictEqual(a.view.state.seq, 0, 'nothing before 60 s');
       api.advance(1000);
-      r = await a.poll();
+      await h.poll('&seen=1');
+      let r = await a.poll();
       assert.ok(r.json.view, 'auto-play happened');
       const st = a.view.state;
       assert.strictEqual(st.seq, 1, 'exactly one action');
       const hist = a.view.history[a.view.history.length - 1];
       assert.strictEqual(hist.auto, 'idle'); assert.strictEqual(hist.by, 'p1');
       assert.strictEqual(a.view.autoPlayAt, start + 120000, 'clock restarts after the applied action');
-      r = await a.poll();
+      r = await a.poll('&seen=1');
       assert.strictEqual(r.json.unchanged, true, 'one action per 60 s');
       // a real action restarts the clock too
       api.advance(10000);
@@ -463,28 +485,58 @@ async function suite(kind) {
       assert.strictEqual(back.view.you.isHost, false, 'the new host keeps the role');
     });
 
-    await check('absent at start: quick stand-in until the player polls again, then the seat is theirs', async () => {
+    await check('away: a player whose browser stopped polling 30 s ago is played after 3 s; polling again restores the 60 s rule', async () => {
       const h = await create(api, 'Abe', 'hotdog');
       const a = await join(api, h.code, 'Zed', 'pizza');
-      api.advance(30000);                              // Zed's browser has gone quiet
-      await h.poll('&seen=1');
       await h.lobby({ type: 'start' });
-      assert.strictEqual(h.view.seats[1].left, true, 'Zed starts as away');
-      assert.strictEqual(h.view.seats[0].left, false);
-      await playTurnIfMine(h);                         // host plays until it is Zed's decision
+      await a.poll();
       let guard = 0;
-      while (E.whoMustAct(h.view.state) === 'p1' && guard++ < 20) { await playTurnIfMine(h); }
-      assert.strictEqual(E.whoMustAct(h.view.state), 'p2');
-      api.advance(3000);
-      const seq0 = h.view.state.seq;
-      await h.poll();
-      assert.ok(h.view.state.seq > seq0, 'stand-in moved for the absent seat after 3 s');
-      assert.strictEqual(h.view.history[h.view.history.length - 1].auto, 'left');
-      api.advance(1500);
-      const r = await a.poll();                        // Zed is back (any poll, 4+ s after being marked away)
-      assert.strictEqual(r.status, 200);
-      assert.strictEqual(a.view.seats[1].left, false, 'seat handed back');
-      assert.strictEqual(a.view.seats[1].connected, true);
+      while (E.whoMustAct(h.view.state) === 'p1' && guard++ < 30) { await playTurnIfMine(h); await h.poll(); }
+      assert.strictEqual(E.whoMustAct(h.view.state), 'p2', "now it is Zed's decision");
+      await passTime(api, 28000, [h]);                // Zed's tab is closed: only the host keeps polling
+      await h.poll('&full=1');
+      assert.strictEqual(E.whoMustAct(h.view.state), 'p2', 'not yet: Zed counts as away only after 30 s');
+      assert.strictEqual(h.view.seats[1].connected, false); assert.strictEqual(h.view.seats[1].away, false);
+      await passTime(api, 4000, [h]);
+      assert.notStrictEqual(h.view.history.length && h.view.history[h.view.history.length - 1].auto, undefined);
+      assert.strictEqual(h.view.history[h.view.history.length - 1].auto, 'away');
+      assert.strictEqual(h.view.seats[1].away, true);
+      // every further decision of the away player goes after 3 s
+      guard = 0;
+      while (E.whoMustAct(h.view.state) !== 'p2' && h.view.state.phase !== 'gameOver' && guard++ < 40) { await playTurnIfMine(h); await h.poll(); }
+      if (E.whoMustAct(h.view.state) === 'p2') {
+        const seq0 = h.view.state.seq;
+        assert.ok(h.view.autoPlayAt - api.clock.t <= 3000, 'quick deadline shown for an away seat');
+        api.advance(3000); await h.poll('&seen=1');
+        assert.ok(h.view.state.seq > seq0, 'auto-played after 3 s');
+      }
+      // Zed comes back: present again, so his decisions wait the normal 60 s
+      await a.poll('&seen=1');
+      assert.strictEqual(a.view.seats[1].away, false); assert.strictEqual(a.view.seats[1].connected, true);
+      guard = 0;
+      while (E.whoMustAct(a.view.state) !== 'p2' && a.view.state.phase !== 'gameOver' && guard++ < 40) { await playTurnIfMine(h); await a.poll('&seen=1'); await h.poll(); }
+      if (E.whoMustAct(a.view.state) === 'p2') assert.ok(a.view.autoPlayAt - api.clock.t > 50000, 'present again: 60 s idle rule');
+    });
+
+    await check('away host: the host role passes to a present player (in a game and in a lobby)', async () => {
+      const h = await create(api, 'Hugo', 'hotdog');
+      const a = await join(api, h.code, 'Ida', 'pizza');
+      await h.lobby({ type: 'addBot' });
+      await h.lobby({ type: 'start' });
+      await passTime(api, 32000, [a]);                // the host closed the tab
+      assert.strictEqual(a.view.you.isHost, true, 'Ida is the host now');
+      assert.strictEqual(a.view.hostSeat, 1);
+      const r = await a.act({ type: 'endGame' });
+      assert.strictEqual(r.json.ok, true, 'the new host can end the game');
+      // lobby: the host vanishes before starting; a guest can carry on
+      const h2 = await create(api, 'Lou', 'hotdog');
+      const b = await join(api, h2.code, 'Max', 'pizza');
+      await passTime(api, 32000, [b]);
+      assert.strictEqual(b.view.you.isHost, true); assert.strictEqual(b.view.canStart, true);
+      const o = await api.get('/api/open');
+      assert.ok(o.json.games.some((g) => g.code === h2.code && g.hostName === 'Max'), 'listed under the new host');
+      const s2 = await b.lobby({ type: 'start' });
+      assert.strictEqual(s2.json.ok, true);
     });
 
     await check('time limit: after the deadline the next endTurn ends the game (reason time)', async () => {
@@ -513,6 +565,114 @@ async function suite(kind) {
 
     await check('full game without limits, then the host ends it (endGame)', async () => {
       await fullGame(api, { roundLimit: 0, endAfter: 250 });
+    });
+
+    await check('poll token: checked before Redis; missing, forged or another member\'s token -> 401 with zero store ops', async () => {
+      const h = await create(api, 'Tok', 'hotdog');
+      const a = await join(api, h.code, 'Spy', 'pizza');
+      const ops0 = api.store.ops;
+      const url = '/api/room?code=' + h.code + '&cid=' + h.cid + '&since=-1&seen=1';
+      let r = await api.get(url);
+      assert.strictEqual(r.status, 401); assert.strictEqual(r.json.badToken, true);
+      r = await api.call('GET', url, undefined, { 'x-wct-poll': a.pollToken });
+      assert.strictEqual(r.status, 401, "another member's token");
+      r = await api.call('GET', url, undefined, { 'x-wct-poll': 'A'.repeat(43) });
+      assert.strictEqual(r.status, 401, 'forged token');
+      r = await api.get(url + '&pt=' + encodeURIComponent(h.pollToken));
+      assert.strictEqual(r.status, 401, 'header only, never the query string');
+      for (let i = 0; i < 50; i++) await api.get('/api/room?code=' + h.code + '&cid=czzzzzzzzzzzz&since=0');
+      r = await api.post(h.creds({ op: 'say', text: 'no token' }));
+      assert.strictEqual(r.status, 401);
+      assert.strictEqual(api.store.ops - ops0, 0, 'not one Redis command for any of these');
+      r = await h.poll('&seen=1');
+      assert.strictEqual(r.status, 200);
+      await h.leave();
+    });
+
+    await check('/api/open and /api/health refuse query strings (CDN cache cannot be bypassed) without store ops', async () => {
+      const ops0 = api.store.ops;
+      for (let i = 0; i < 20; i++) { const r = await api.get('/api/open?bust=' + i); assert.strictEqual(r.status, 400); }
+      assert.strictEqual((await api.get('/api/health?x=1')).status, 400);
+      assert.strictEqual(api.store.ops - ops0, 0);
+      assert.strictEqual((await api.get('/api/open')).status, 200);
+    });
+
+    await check('chat budget: per room <= 4 lines/s, per member 1 per 1.5 s; refusals cost one command and no room write', async () => {
+      const h = await create(api, 'Cat', 'hotdog');
+      const ms = [h];
+      for (let i = 0; i < 4; i++) ms.push(await join(api, h.code, 'Chat' + i, 'pizza'));
+      await api.chatWait(1100);
+      const raw0 = JSON.parse(await api.store.get('wct:room:' + h.code));
+      const res = await Promise.all(ms.map((m, i) => api.post(m.creds({ op: 'say', text: 'line ' + i }), m.hdr())));
+      const ok = res.filter((r) => r.json.ok).length, tooFast = res.filter((r) => /too fast/.test(r.json.error || '')).length;
+      assert.strictEqual(ok, 4, 'four lines in one second'); assert.strictEqual(tooFast, 1);
+      const raw1 = JSON.parse(await api.store.get('wct:room:' + h.code));
+      assert.strictEqual(raw1.seq - raw0.seq, 4, 'only accepted lines rewrite the room');
+      const ops0 = api.store.ops;
+      const again = await api.post(ms[1].creds({ op: 'say', text: 'again' }), ms[1].hdr());
+      assert.match(again.json.error, /Slow down/);
+      assert.strictEqual(api.store.ops - ops0, 1, 'a refused line is one gate command, no lock');
+      await api.chatWait(1600);
+      const later = await api.post(ms[1].creds({ op: 'say', text: 'later' }), ms[1].hdr());
+      assert.strictEqual(later.json.ok, true);
+      await h.leave();
+    });
+
+    await check('member cap: 29 griefer joins cannot lock a lobby: kicks free slots, only seated + recently seen count, quiet spectators are pruned', async () => {
+      const h = await create(api, 'Cap', 'hotdog');
+      const junk = [];
+      for (let i = 0; i < 29; i++) { const r = await api.post({ op: 'join', code: h.code, profile: { name: 'x' + i } }); assert.strictEqual(r.status, 200, r.text); junk.push(r.json); }
+      let r = await api.post({ op: 'join', code: h.code, profile: { name: 'One too many' } });
+      assert.strictEqual(r.status, 403, '30 active members: no more spectators right now');
+      for (let s = 5; s >= 1; s--) await h.lobby({ type: 'removeSeat', seat: s });
+      let raw = JSON.parse(await api.store.get('wct:room:' + h.code));
+      assert.strictEqual(Object.keys(raw.members).length, 25, 'kicked members are deleted');
+      const friend = await join(api, h.code, 'Friend', 'pizza');
+      assert.strictEqual(friend.view.you.seat, 1, 'a friend still gets a seat');
+      await passTime(api, 31000, [h, friend]);        // the griefer spectators never poll
+      await h.lobby({ type: 'rules', rules: { freeParking: true } });
+      raw = JSON.parse(await api.store.get('wct:room:' + h.code));
+      assert.deepStrictEqual(Object.keys(raw.members).sort(), [h.cid, friend.cid].sort(), 'quiet spectators pruned on write');
+      const meta = JSON.parse(await api.store.get('wct:seq:' + h.code));
+      assert.strictEqual(meta.m.length, 2);
+      r = await api.call('GET', '/api/room?code=' + h.code + '&cid=' + junk[10].cid + '&since=-1', undefined, { 'x-wct-poll': junk[10].pollToken });
+      assert.strictEqual(r.status, 403); assert.strictEqual(r.json.rejoin, true);
+      await h.leave();
+    });
+
+    await check('dice cannot be predicted from the stored PRNG: every server action is freshly seeded; views never carry rng/decks', async () => {
+      const h = await create(api, 'Ran', 'hotdog');
+      const a = await join(api, h.code, 'Dom', 'pizza');
+      await h.lobby({ type: 'start' });
+      const byPid = { p1: h, p2: a };
+      let predicted = 0, hits = 0, guard = 0;
+      while (predicted < 14 && guard++ < 300) {
+        await h.poll(); await a.poll();
+        const st = h.view.state;
+        if (st.phase === 'gameOver') break;
+        assert.strictEqual(st.rng, undefined); assert.strictEqual(st.decks, undefined);
+        const pid = E.whoMustAct(st), c = byPid[pid];
+        if (E.legal(st, pid).indexOf('roll') >= 0) {
+          const raw = JSON.parse(await api.store.get('wct:room:' + h.code)).state;
+          const guess = E.applyAction(raw, pid, { type: 'roll' }).state.dice;
+          const r = await c.act({ type: 'roll' });
+          assert.strictEqual(r.json.ok, true, r.text);
+          predicted++;
+          if (JSON.stringify(c.view.state.dice) === JSON.stringify(guess)) hits++;
+        } else await playTurnIfMine(c);
+      }
+      assert.ok(predicted >= 10, 'enough rolls observed (' + predicted + ')');
+      assert.ok(hits <= 3, 'replaying the stored PRNG predicts the dice no better than chance (' + hits + '/' + predicted + ')');
+    });
+
+    await check('lobby commands carry a nonce: a retried "Add computer player" adds one bot', async () => {
+      const h = await create(api, 'Non', 'hotdog');
+      const n = nonceOf();
+      const r1 = await h.lobby({ type: 'addBot' }, n);
+      const r2 = await h.lobby({ type: 'addBot' }, n);
+      assert.strictEqual(r1.json.ok, true); assert.strictEqual(r2.json.dup, true);
+      assert.strictEqual(h.view.seats.length, 2);
+      await h.leave();
     });
 
     await check('every key: wct: prefix, TTL in (0, 24 h], refreshed to 24 h by the latest write', async () => {
