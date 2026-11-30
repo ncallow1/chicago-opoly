@@ -475,6 +475,7 @@
       },
       clack: function (t) { noise(t, 0.05, 0.36, 'bandpass', 1700, 3); tone('triangle', 420, t, 0.002, 0.05, 0.09, 300); noise(t + 0.09, 0.03, 0.16, 'bandpass', 2300, 3); },
       clack2: function (t) { noise(t, 0.04, 0.24, 'bandpass', 2100, 3); tone('triangle', 470, t, 0.002, 0.04, 0.06, 330); noise(t + 0.12, 0.025, 0.1, 'bandpass', 2600, 3); },
+      bill: function (t) { noise(t, 0.09, 0.07, 'highpass', 2600, 0.7); noise(t + 0.05, 0.07, 0.05, 'bandpass', 4200, 1.2); },
       hop: function (t) { tone('sine', 1350 + Math.random() * 260, t, 0.002, 0.035, 0.06); },
       cashIn: function (t) { tone('triangle', 1046.5, t, 0.004, 0.08, 0.2); tone('triangle', 1568, t + 0.07, 0.004, 0.24, 0.18); tone('sine', 3136, t + 0.07, 0.002, 0.14, 0.04); },
       cashOut: function (t) { tone('triangle', 784, t, 0.004, 0.08, 0.16); tone('triangle', 523.25, t + 0.08, 0.004, 0.2, 0.14); },
@@ -1347,6 +1348,8 @@
         segmented([{ v: 'table', t: '3D table' }, { v: 'flat', t: 'Flat' }], viewName(), function (v) { setView(v); m.refresh(); }, 'View')));
       body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Pace' }), h('span', { text: 'How quickly dice, tokens and cards move.' })),
         segmented([{ v: 'relaxed', t: 'Relaxed' }, { v: 'normal', t: 'Normal' }, { v: 'fast', t: 'Fast' }], paceName(), function (v) { store.set('wct.pace', v); m.refresh(); }, 'Pace')));
+      body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Table talk' }), h('span', { text: 'Computer players chat as they play. Messages from people always show.' })),
+        segmented([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], talkOn() ? 'on' : 'off', function (v) { store.set('wct.talk', v); if (v === 'off') hushTalk(); m.refresh(); }, 'Table talk')));
       body.appendChild(h('p', { class: 'ts-tip' }, icon('dice'), h('span', { text: 'Hold Roll dice (or Space) to shake the dice in your hand, then let go to throw.' })));
     }, actions: [{ label: 'Done', cls: 'primary', close: true }] });
   }
@@ -1970,6 +1973,8 @@
       var cur = curPlayer(st), canTrade = cur && isCtl(cur.id) && legal(st, cur.id).indexOf('proposeTrade') >= 0;
       sub.appendChild(actBtn('Trade', 'ghost', 'T', function () { openTrade(cur.id); }, 'trade', canTrade ? null : { disabled: true, title: 'You can propose trades on your own turn, before or after rolling' }));
     }
+    var canTalk = G.ctx && !G.ctx.spectator && (G.ctx.mode !== 'local' || localSpeaker(st));
+    if (canTalk && st.phase !== 'gameOver') sub.appendChild(talkButton());
     refreshDisabled();
   }
   function refreshDisabled() {
@@ -2039,7 +2044,8 @@
         var grp = h('span', { class: 'chipgrp' + (full ? ' full' : ''), title: g.name + ': ' + owned.map(function (i) { return SPACES[i].name; }).join(', ') });
         owned.forEach(function (i) {
           var pr = propOf(st, i);
-          grp.appendChild(h('span', { class: 'pchip' + (pr.mortgaged ? ' mort' : '') + (pr.houses ? ' built' : ''), style: { '--gc': g.color } }));
+          var inc = G.incoming && G.incoming[i] && Date.now() < G.incoming[i];
+          grp.appendChild(h('span', { class: 'pchip' + (pr.mortgaged ? ' mort' : '') + (pr.houses ? ' built' : '') + (inc ? ' incoming' : ''), 'data-idx': String(i), style: { '--gc': g.color } }));
         });
         r.chips.appendChild(grp);
       });
@@ -2058,7 +2064,10 @@
     chat.forEach(function (l) {
       if (!l || !l.pid) return;
       var k = l.pid + '|' + (l.at || '') + '|' + l.text;
-      if (!Object.prototype.hasOwnProperty.call(G.chatFirst, k)) G.chatFirst[k] = G.chatPrimed ? now : 0;   // lines from before we joined don't pop up
+      if (!Object.prototype.hasOwnProperty.call(G.chatFirst, k)) {
+        G.chatFirst[k] = G.chatPrimed ? now : 0;   // lines from before we joined don't pop up
+        if (G.chatPrimed) say(l.pid, String(l.text || ''));
+      }
       latest[l.pid] = { k: k, text: String(l.text || '').slice(0, 80) };
     });
     G.chatPrimed = true;
@@ -2080,21 +2089,360 @@
     var row = el.closest('.prow');
     if (row) {
       var d = to - from;
-      row.classList.remove('up', 'down'); void row.offsetWidth; row.classList.add(d > 0 ? 'up' : 'down');
-      var chip = h('span', { class: 'delta ' + (d > 0 ? 'up' : 'down'), text: (d > 0 ? '+' : '−') + money(Math.abs(d)) });
-      el.parentNode.appendChild(chip);
-      setTimeout(function () { if (chip.parentNode) chip.parentNode.removeChild(chip); }, 1500);
+      setTimeout(function () {
+        row.classList.remove('up', 'down'); void row.offsetWidth; row.classList.add(d > 0 ? 'up' : 'down');
+        var chip = h('span', { class: 'delta ' + (d > 0 ? 'up' : 'down'), text: (d > 0 ? '+' : '−') + money(Math.abs(d)) });
+        if (el.parentNode) el.parentNode.appendChild(chip);
+        setTimeout(function () { if (chip.parentNode) chip.parentNode.removeChild(chip); }, 1500);
+      }, G.cashLag || 0);
     }
     if (reduced()) { el.textContent = money(to); return; }
     if (G.cashAnim[pid]) cancelAnimationFrame(G.cashAnim[pid]);
-    var t0 = performance.now(), dur = 650;
+    if (!G.cashWait) G.cashWait = {};
+    if (G.cashWait[pid]) { clearTimeout(G.cashWait[pid]); G.cashWait[pid] = null; }
+    var lag = G.cashLag || 0, t0, dur = 650;
     function frame(t) {
+      if (t0 === undefined) t0 = t;
       var k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
       el.textContent = money(from + (to - from) * e);
       if (k < 1) G.cashAnim[pid] = requestAnimationFrame(frame); else { el.textContent = money(to); G.cashAnim[pid] = null; }
     }
-    G.cashAnim[pid] = requestAnimationFrame(frame);
+    var go = function () { G.cashWait[pid] = null; G.cashAnim[pid] = requestAnimationFrame(frame); };
+    if (lag > 0) G.cashWait[pid] = setTimeout(go, lag); else go();
   }
+  // ================================================================== AT THE TABLE: paper money, deeds in hand, table talk
+  // Everything here is cosmetic and runs on a fixed layer over the game screen (G.el.fx). It reads the applied
+  // state's events and never changes the game.
+  function fxBox(el) {
+    if (!el || !el.getBoundingClientRect) return null;
+    var r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return null;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+  }
+  function bankSpot() { return fxBox(G.el.overlay); }
+  function potSpot() { return fxBox(G.el.spaces && G.el.spaces[20]); }
+  function spaceSpot(i) { return fxBox(G.el.spaces && G.el.spaces[i]); }
+  function cashSpot(pid) { var r = G.prow && G.prow[pid]; return r ? fxBox(r.cash) : null; }
+  function handSpot(pid) { var r = G.prow && G.prow[pid]; return r ? (fxBox(r.chips.hidden ? r.el : r.chips) || fxBox(r.el)) : null; }
+  function deckTop(deck) { return doc.querySelector('.board .deck-' + deck + ' .deck-card.d1'); }
+  function backlogMode() { var b = G.queue.length; return b > 5 ? 'skip' : b > 1 ? 'fast' : 'normal'; }
+  // carry a node along an arc from one screen point to another, then remove it
+  function fly(node, from, to, o) {
+    o = o || {};
+    var layer = G.el.fx;
+    if (!layer || !from || !to || !node.animate) return Promise.resolve();
+    layer.appendChild(node);
+    var w = node.offsetWidth, hh = node.offsetHeight;
+    var dx = to.x - from.x, dy = to.y - from.y;
+    var arc = o.arc != null ? o.arc : Math.min(120, 30 + Math.sqrt(dx * dx + dy * dy) * 0.22);
+    var r0 = o.r0 || 0, r1 = o.r1 || 0, s0 = o.s0 || 1, s1 = o.s1 || 1;
+    var offs = [0, 0.07, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1];
+    var frames = offs.map(function (f) {
+      var x = from.x + dx * f - w / 2, y = from.y + dy * f - arc * 4 * f * (1 - f) - hh / 2;
+      return { offset: f, opacity: f === 0 ? 0 : (f === 1 && !o.keep ? 0 : 1),
+        transform: 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px) rotate(' + (r0 + (r1 - r0) * f).toFixed(1) + 'deg) scale(' + (s0 + (s1 - s0) * f).toFixed(3) + ')' };
+    });
+    return new Promise(function (resolve) {
+      var finished = false, a = null;
+      var done = function () { if (finished) return; finished = true; if (node.parentNode) node.parentNode.removeChild(node); resolve(); };
+      try { a = node.animate(frames, { duration: o.dur || 600, delay: o.delay || 0, easing: o.easing || 'cubic-bezier(.35,.1,.25,1)', fill: 'both' }); } catch (e) { a = null; }
+      if (!a) { done(); return; }
+      a.onfinish = done; a.oncancel = done;
+      setTimeout(done, (o.delay || 0) + (o.dur || 600) + 500);
+    });
+  }
+
+  // ---------------------------------------------------------------- paper money
+  var BILLS = [{ v: 500, c: '#f7b955' }, { v: 100, c: '#f1e2a8' }, { v: 50, c: '#a6dcf3' }, { v: 20, c: '#b3e3a8' },
+    { v: 10, c: '#fbe88f' }, { v: 5, c: '#f7bfd6' }, { v: 1, c: '#ffffff' }];
+  function billsFor(amount) {
+    var out = [], left = Math.round(amount);
+    BILLS.forEach(function (b) { while (left >= b.v && out.length < 6) { out.push(b); left -= b.v; } });
+    if (!out.length) out.push(BILLS[BILLS.length - 1]);
+    return out;
+  }
+  function billNode(b) {
+    return h('div', { class: 'bill', 'aria-hidden': 'true', style: { '--bc': b.c } },
+      h('span', { class: 'bill-s', html: GLYPH.redstar }), h('span', { class: 'bill-v', text: '$' + b.v }), h('span', { class: 'bill-s', html: GLYPH.redstar }));
+  }
+  function hasMoneyEvents(st) {
+    return (st.events || []).some(function (ev) {
+      return ev && (ev.type === 'pay' || ev.type === 'passGo' || ev.type === 'buy' || ev.type === 'build' || ev.type === 'sell' || ev.type === 'mortgage' || (ev.type === 'auctionEnd' && ev.winner));
+    });
+  }
+  // how long the counters in the player list wait, so they tick as the bills land
+  function cashLagFor(st) {
+    var mode = backlogMode();
+    if (mode === 'skip' || reduced() || !hasMoneyEvents(st)) return 0;
+    return Math.round(520 * paceK(mode));
+  }
+  function moneyFlights(st) {
+    var mode = backlogMode();
+    if (mode === 'skip' || reduced() || !G.el.fx) return;
+    var K = paceK(mode), list = [];
+    var add = function (amount, from, to) { if (amount > 0 && from && to && list.length < 6) list.push({ amount: amount, from: from, to: to }); };
+    (st.events || []).forEach(function (ev) {
+      if (!ev) return;
+      var g, mv;
+      switch (ev.type) {
+        case 'pay':
+          add(ev.amount, ev.from ? cashSpot(ev.from) : (ev.pot ? potSpot() : bankSpot()), ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()));
+          break;
+        case 'passGo': add(RULES.goSalary || 200, spaceSpot(0), cashSpot(ev.pid)); break;
+        case 'buy': add(ev.price, cashSpot(ev.pid), spaceSpot(ev.idx)); break;
+        case 'auctionEnd': if (ev.winner) add(ev.price, cashSpot(ev.winner), bankSpot()); break;
+        case 'build':
+          g = GROUPS[(SPACES[ev.idx] || {}).group];
+          if (g && g.houseCost) add(g.houseCost, cashSpot(ev.pid), spaceSpot(ev.idx));
+          break;
+        case 'sell':
+          g = GROUPS[(SPACES[ev.idx] || {}).group];
+          if (g && g.houseCost) add(Math.round(g.houseCost / 2), spaceSpot(ev.idx), cashSpot(ev.pid));
+          break;
+        case 'mortgage':
+          mv = ecall('mortgageValue', [ev.idx], 0) || Math.round(((SPACES[ev.idx] || {}).price || 0) / 2);
+          if (ev.on) add(mv, bankSpot(), cashSpot(ev.pid)); else add(Math.round(mv * 1.1), cashSpot(ev.pid), bankSpot());
+          break;
+      }
+    });
+    list.forEach(function (f, n) {
+      var start = n * 170 * K;
+      billsFor(f.amount).forEach(function (b, k) {
+        var jx = (k - 1) * 4, jy = -k * 3;
+        fly(billNode(b), { x: f.from.x + jx, y: f.from.y + jy }, { x: f.to.x, y: f.to.y }, {
+          dur: Math.round(600 * K), delay: Math.round(start + k * 65 * K), r0: -14 + k * 6, r1: 8 - k * 5, s0: 0.92, s1: 0.7 });
+      });
+      SFX.play('bill', Math.round(start + 420 * K));
+    });
+  }
+
+  // ---------------------------------------------------------------- deeds in hand
+  function miniDeed(i) {
+    var s = SPACES[i] || {}, g = GROUPS[s.group];
+    return h('div', { class: 'mdeed t-' + (s.type || 'street'), 'aria-hidden': 'true', style: { '--gc': (g && g.color) || INK } },
+      h('span', { class: 'md-band' }), h('span', { class: 'md-nm', text: s.short || s.name || '' }));
+  }
+  // a deed that changed hands travels from the old owner (or its space on the board) to the new one
+  function deedFlights(st, prev) {
+    var mode = backlogMode();
+    if (mode === 'skip' || reduced() || !G.el.fx || !prev || !prev.props || !st.props) return;
+    var K = paceK(mode), n = 0;
+    if (!G.incoming) G.incoming = {};
+    (DATA.OWNABLE || []).forEach(function (i) {
+      var a = propOf(prev, i).owner || null, b = propOf(st, i).owner || null;
+      if (a === b || n >= 6) return;
+      var from = a ? handSpot(a) : spaceSpot(i), to = b ? handSpot(b) : spaceSpot(i);
+      if (!from || !to) return;
+      var delay = Math.round((260 + n * 150) * K), dur = Math.round(720 * K);
+      if (b) {
+        G.incoming[i] = Date.now() + delay + dur + 400;
+        var chip = G.el.plist && G.el.plist.querySelector('.pchip[data-idx="' + i + '"]');
+        if (chip) chip.classList.add('incoming');
+      }
+      fly(miniDeed(i), from, to, { dur: dur, delay: delay, r0: a ? 0 : -8, r1: b ? 10 : 0, s0: a ? 0.6 : 1, s1: b ? 0.42 : 0.8, arc: 70 }).then(function () {
+        delete G.incoming[i];
+        var c = G.el.plist && G.el.plist.querySelector('.pchip[data-idx="' + i + '"]');
+        if (c) { c.classList.remove('incoming'); c.classList.add('landed'); }
+      });
+      n++;
+    });
+  }
+
+  // ---------------------------------------------------------------- table talk
+  function talkOn() { return store.get('wct.talk') !== 'off'; }
+  function hashStr(s) { var x = 2166136261; for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
+  var TALK = {
+    buy: ['Mine now.', 'I’ll take it.', 'Sold!', 'Nice block.', 'Always wanted a place in {s}.', '{s}? Don’t mind if I do.'],
+    set: ['That’s the whole set!', '{g}, all mine.', 'Now we’re building.'],
+    payBig: ['Ouch.', 'That stings.', 'Highway robbery!', 'Take it, it’s yours.', 'My wallet…'],
+    pay: ['Fair enough.', 'Here you go.', 'Cost of doing business.'],
+    get: ['Pleasure doing business.', 'Thanks, neighbor!', 'Rent’s due!', 'Cha-ching.', 'Pay up!'],
+    dbl: ['Doubles!', 'Roll again!', 'Hot dice.'],
+    jail: ['Call my alderman.', 'I’ll be back.', 'Not again…', 'This is a setup.'],
+    go: ['Payday!', 'Another lap.', 'Two hundred, thank you.'],
+    auction: ['Gavel’s down!', 'Got it for a steal.', 'Worth every penny.'],
+    build: ['Breaking ground!', 'Up goes the skyline.', 'Hard hats on.'],
+    dealYes: ['Deal.', 'You’ve got a deal.', 'Shake on it.'],
+    dealNo: ['Not a chance.', 'I’ll pass.', 'Nice try.'],
+    broke: ['I’m out. Good game.', 'Well played, all.'],
+    win: ['Good game, everyone!', 'What a game!']
+  };
+  // a computer player answers some of the quick phrases
+  var TALK_BACK = {
+    'Nice roll!': ['Thanks!', 'Skill, not luck.'],
+    'Ouch!': ['Ha! Sorry.', 'That’s the game.'],
+    'Want to trade?': ['Make me an offer.', 'Depends what you’ve got.'],
+    'Lucky!': ['I’ll take it.', 'Luck is a skill.'],
+    'Good game!': ['Good game!', 'Rematch?'],
+    'Come on, dice!': ['Talking to dice now?', 'Good luck with that.'],
+    'Hurry up!': ['Thinking…', 'Patience!'],
+    'Not my street!': ['It is now.', 'Should’ve bought it.']
+  };
+  var PHRASES = ['Nice roll!', 'Ouch!', 'Lucky!', 'Want to trade?', 'Come on, dice!', 'Hurry up!', 'Not my street!', 'Good game!'];
+  function pickLine(kind, key, vars) {
+    var lines = TALK[kind]; if (!lines || !lines.length) return '';
+    var t = lines[hashStr(key) % lines.length];
+    return t.replace('{s}', vars && vars.s || '').replace('{g}', vars && vars.g || '');
+  }
+  // computer players react to what just happened; the line is picked from the state's turn counter, so
+  // everyone in an online game sees the same words
+  function tableTalk(st, prev) {
+    if (!talkOn() || backlogMode() === 'skip' || !prev) return;
+    var said = {}, out = [];
+    var bot = function (pid) { var p = playerOf(st, pid); return p && p.isBot ? p : null; };
+    var maybe = function (pid, kind, chance, vars) {
+      var p = bot(pid); if (!p || said[pid]) return;
+      var key = st.seq + '|' + pid + '|' + kind;
+      if ((hashStr(key + '#') % 100) >= chance * 100) return;
+      said[pid] = true;
+      out.push({ pid: pid, text: pickLine(kind, key, vars) });
+    };
+    (st.events || []).forEach(function (ev) {
+      if (!ev) return;
+      var s = SPACES[ev.idx] || {}, g;
+      switch (ev.type) {
+        case 'bankrupt': maybe(ev.pid, 'broke', 1); break;
+        case 'gameOver': if (ev.winner) maybe(ev.winner, 'win', 1); break;
+        case 'jail': if (ev.in) maybe(ev.pid, 'jail', 0.65); break;
+        case 'buy':
+          g = GROUPS[s.group];
+          if (g && s.type === 'street' && ownsGroup(st, ev.pid, s.group)) maybe(ev.pid, 'set', 0.9, { g: g.name });
+          else maybe(ev.pid, 'buy', 0.6, { s: s.name });
+          break;
+        case 'auctionEnd': if (ev.winner) maybe(ev.winner, 'auction', 0.7); break;
+        case 'trade':
+          if (ev.result === 'accepted') maybe(ev.to, 'dealYes', 0.9);
+          else if (ev.result === 'rejected') maybe(ev.to, 'dealNo', 0.9);
+          break;
+        case 'pay':
+          if (ev.from && ev.to) {
+            maybe(ev.to, 'get', 0.5);
+            maybe(ev.from, ev.amount >= 150 ? 'payBig' : 'pay', ev.amount >= 150 ? 0.7 : 0.3);
+          }
+          break;
+        case 'build': maybe(ev.pid, 'build', 0.35); break;
+        case 'dice': if (ev.d && ev.d[0] === ev.d[1]) maybe(ev.pid, 'dbl', 0.45); break;
+        case 'passGo': maybe(ev.pid, 'go', 0.2); break;
+      }
+    });
+    out.slice(0, 2).forEach(function (l, k) { if (l.text) setTimeout(function () { say(l.pid, l.text); }, 250 + k * 900); });
+  }
+  // a speech bubble over the speaker's token (or by their name when they have no token on the board)
+  function talkAnchor(pid) {
+    var t = G.tokEls && G.tokEls[pid];
+    var r = t && !t.classList.contains('gone') ? fxBox(t.querySelector('.tok-in') || t) : null;
+    if (r) return { x: r.x, y: r.y - r.h / 2 - 4 };
+    var row = G.prow && G.prow[pid];
+    r = row ? fxBox(row.disc) : null;
+    return r ? { x: r.x, y: r.y - r.h / 2 - 2 } : null;
+  }
+  function say(pid, text) {
+    if (!G.el.fx || G.screen !== 'game' || !G.state) return;
+    var p = playerOf(G.state, pid);
+    text = String(text || '').trim().slice(0, 80);
+    if (!p || !text) return;
+    if (!G.talk) G.talk = {};
+    if (G.talk[pid]) G.talk[pid].kill(true);
+    var el = h('div', { class: 'talk', 'aria-hidden': 'true', style: { '--pc': safeColor(p.color) } },
+      h('div', { class: 'talk-b' }, h('span', { class: 'talk-n', style: { color: legible(safeColor(p.color), '#ffffff') }, text: p.name }), h('span', { class: 'talk-t', text: text })));
+    G.el.fx.appendChild(el);
+    var dead = false, raf = 0;
+    var frame = function () {
+      if (dead) return;
+      var a = talkAnchor(pid);
+      if (a) el.style.transform = 'translate(' + Math.round(a.x) + 'px,' + Math.round(a.y) + 'px)';
+      el.style.visibility = a ? '' : 'hidden';
+      raf = (root.requestAnimationFrame || setTimeout)(frame);
+    };
+    frame();
+    var item = {
+      kill: function (now) {
+        if (dead) return; dead = true;
+        (root.cancelAnimationFrame || clearTimeout)(raf);
+        clearTimeout(item.timer);
+        if (G.talk && G.talk[pid] === item) delete G.talk[pid];
+        if (now || reduced()) { if (el.parentNode) el.parentNode.removeChild(el); return; }
+        el.classList.add('out');
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 240);
+      }
+    };
+    item.timer = setTimeout(function () { item.kill(false); }, Math.max(2600, 1500 + text.length * 60));
+    G.talk[pid] = item;
+    if (G.el.talkLive) G.el.talkLive.textContent = p.name + ' says: ' + text;
+  }
+  function hushTalk() {
+    if (G.talk) Object.keys(G.talk).forEach(function (k) { G.talk[k].kill(true); });
+    G.talk = {};
+    closeTalkMenu();
+  }
+  // whose voice a quick phrase uses in a game on this screen
+  function localSpeaker(st) {
+    var ctl = (G.ctx && G.ctx.controllable) || [], cur = curPlayer(st), act0 = mustAct(st);
+    var ok = function (p) { return p && !p.isBot && !p.bankrupt && ctl.indexOf(p.id) >= 0; };
+    var a = playerOf(st, act0);
+    if (ok(a)) return a.id;
+    if (ok(cur)) return cur.id;
+    var hum = st.players.filter(ok)[0];
+    return hum ? hum.id : null;
+  }
+  function speakMine(text) {
+    var st = G.state; if (!st) return;
+    if (G.ctx && G.ctx.mode && G.ctx.mode !== 'local') { fire('onSay', text); return; }
+    var pid = localSpeaker(st);
+    if (!pid) return;
+    say(pid, text);
+    var replies = TALK_BACK[text];
+    if (!replies || !talkOn()) return;
+    var bots = st.players.filter(function (p) { return p.isBot && !p.bankrupt; });
+    if (!bots.length) return;
+    var key = text + '|' + st.seq + '|' + Date.now();
+    if (hashStr(key) % 100 >= 65) return;
+    var b = bots[hashStr(key + 'b') % bots.length];
+    setTimeout(function () { say(b.id, replies[hashStr(key + 'r') % replies.length]); }, 1100);
+  }
+  function talkButton() {
+    var b = h('button', { class: 'btn ghost talk-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: 'Say something at the table' },
+      icon('chat'), h('span', { text: 'Talk' }));
+    b.addEventListener('click', function (e) { e.stopPropagation(); if (G.talkMenu) closeTalkMenu(); else openTalkMenu(b); });
+    return b;
+  }
+  function openTalkMenu(btn) {
+    closeTalkMenu();
+    if (!G.el.fx) return;
+    var box = fxBox(btn); if (!box) return;
+    var menu = h('div', { class: 'talk-menu', role: 'menu', 'aria-label': 'Say at the table' });
+    PHRASES.forEach(function (t) {
+      menu.appendChild(h('button', { class: 'talk-opt', type: 'button', role: 'menuitem', text: t,
+        onclick: function (e) { e.stopPropagation(); closeTalkMenu(); speakMine(t); try { btn.focus(); } catch (x) { /* ignore */ } } }));
+    });
+    G.el.fx.appendChild(menu);
+    var mw = menu.offsetWidth, mh = menu.offsetHeight;
+    var x = Math.max(8, Math.min(root.innerWidth - mw - 8, box.x + box.w / 2 - mw));
+    var y = box.y + box.h / 2 + 6;
+    if (y + mh > root.innerHeight - 8) y = Math.max(8, box.y - box.h / 2 - mh - 6);
+    menu.style.left = Math.round(x) + 'px'; menu.style.top = Math.round(y) + 'px';
+    btn.setAttribute('aria-expanded', 'true');
+    var away = function (e) { if (!menu.contains(e.target) && !(e.target && e.target.closest && e.target.closest('.talk-btn'))) closeTalkMenu(); };
+    setTimeout(function () { doc.addEventListener('pointerdown', away, true); }, 0);
+    G.talkMenu = { el: menu, btn: btn, away: away };
+    var first = menu.querySelector('button'); if (first) first.focus();
+    menu.addEventListener('keydown', function (e) {
+      var items = [].slice.call(menu.querySelectorAll('button')), i = items.indexOf(doc.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeTalkMenu(); try { btn.focus(); } catch (x) { /* ignore */ } }
+      else if (e.key === 'Tab') closeTalkMenu();
+      e.stopPropagation();
+    });
+  }
+  function closeTalkMenu() {
+    var m = G.talkMenu; if (!m) return;
+    G.talkMenu = null;
+    doc.removeEventListener('pointerdown', m.away, true);
+    if (m.el.parentNode) m.el.parentNode.removeChild(m.el);
+    if (m.btn) m.btn.setAttribute('aria-expanded', 'false');
+  }
+
   function colorize(text, st) {
     var frag = doc.createDocumentFragment();
     var names = st.players.map(function (p) { return p; }).sort(function (a, b) { return b.name.length - a.name.length; });
@@ -2772,12 +3120,32 @@
           who ? h('span', { class: 'rv-who', style: { '--pc': safeColor(who.color) } }, tokenDisc(who.token, who.color, 'sm'),
             h('span', { class: 'rv-wn', style: { color: legible(safeColor(who.color), '#ffffff') }, text: who.name }), h('span', { text: ' drew this card' })) : null,
           h('span', { class: 'rv-t', text: text }))));
+    var keep = !!(c && c.fx && c.fx.type === 'jailFree');
+    var flown = false;
+    function remove() { if (el.parentNode) el.parentNode.removeChild(el); if (!layer.children.length) layer.classList.remove('on'); }
     function dismiss() {
       if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
       G.cardPid = null;
-      if (!el.parentNode) return;
-      el.classList.add('gone');
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); if (!layer.children.length) layer.classList.remove('on'); }, reduced() ? 0 : 220);
+      if (!el.parentNode || el.classList.contains('leaving')) return;
+      el.classList.add('leaving');
+      // a Get Out of Jail Free card goes into the drawer's hand; every other card slides back under its deck
+      var R = fxBox(el), row = G.prow && G.prow[ev.pid];
+      var T = keep ? (row ? fxBox(row.tags) || fxBox(row.el) : null) : fxBox(deckTop(deck));
+      if (!flown || reduced() || !R || !T || !el.animate) {
+        el.classList.add('gone');
+        setTimeout(remove, reduced() ? 0 : 220);
+        return;
+      }
+      var dx = T.x - R.x, dy = T.y - R.y, sc = keep ? Math.max(0.08, 34 / R.w) : Math.max(0.1, T.w / R.w);
+      var dur = Math.round((keep ? 640 : 560) * paceK(backlogMode()));
+      if (!keep) el.classList.remove('open');                 // turn it face down on the way back
+      var a = el.animate([{ transform: 'none', opacity: 1 },
+        { transform: 'translate(' + (dx * 0.35).toFixed(1) + 'px,' + (dy * 0.35 - (keep ? 40 : 10)).toFixed(1) + 'px) scale(' + ((1 + sc) / 2).toFixed(3) + ') rotate(' + (keep ? 6 : (deck === 'chance' ? -2 : 2)) + 'deg)', opacity: 1, offset: 0.45 },
+        { transform: 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px) scale(' + sc.toFixed(3) + ') rotate(' + (keep ? 12 : (deck === 'chance' ? -4 : 4)) + 'deg)', opacity: keep ? 0 : 0.15 }],
+        { duration: dur, easing: 'cubic-bezier(.45,0,.35,1)', fill: 'forwards' });
+      a.onfinish = remove;
+      setTimeout(remove, dur + 400);
+      if (keep && row) setTimeout(function () { var tg = row.tags.querySelector('.jcard'); if (tg) { tg.classList.remove('landed'); void tg.offsetWidth; tg.classList.add('landed'); } }, dur - 60);
     }
     el.addEventListener('click', dismiss);
     G.dismissCard = dismiss;
@@ -2785,8 +3153,21 @@
     layer.appendChild(el);
     layer.classList.add('on');
     if (mode !== 'skip') SFX.play('card', 140);
-    if (reduced() || mode === 'skip') el.classList.add('open', 'instant');
-    else { void el.offsetWidth; el.classList.add('open'); }
+    var D = (reduced() || mode === 'skip' || !el.animate) ? null : fxBox(deckTop(deck));
+    if (!D) el.classList.add('open', 'instant');
+    else {
+      // lift the top card off its pile and bring it up to read
+      el.classList.add('flown');
+      var R0 = fxBox(el);
+      if (R0) {
+        flown = true;
+        var sx = Math.max(0.1, D.w / R0.w), rot = deck === 'chance' ? -4 : 4, K0 = paceK(mode);
+        el.animate([{ transform: 'translate(' + (D.x - R0.x).toFixed(1) + 'px,' + (D.y - R0.y).toFixed(1) + 'px) scale(' + sx.toFixed(3) + ') rotate(' + rot + 'deg)', opacity: 1 },
+          { transform: 'translate(' + ((D.x - R0.x) * 0.4).toFixed(1) + 'px,' + ((D.y - R0.y) * 0.4 - 24).toFixed(1) + 'px) scale(' + ((sx + 1) / 2).toFixed(3) + ') rotate(' + (rot / 2) + 'deg)', opacity: 1, offset: 0.5 },
+          { transform: 'none', opacity: 1 }], { duration: Math.round(560 * K0), easing: 'cubic-bezier(.2,.8,.25,1)', fill: 'both' });
+      }
+      void el.offsetWidth; el.classList.add('open');
+    }
     G.cardTimer = setTimeout(dismiss, mode === 'fast' ? 2000 : 3200);
     return wait(mode === 'skip' ? 0 : mode === 'fast' ? 550 : 1250);
   }
@@ -2916,6 +3297,7 @@
     var t = e.target, tag = t && t.tagName;
     var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable);
     if (e.key === 'Escape') {
+      if (G.talkMenu) { e.preventDefault(); closeTalkMenu(); return; }
       var tm = topModal();
       if (tm && !tm.opts.noClose) { e.preventDefault(); tm.close('esc'); return; }
       if (G.dismissCard && G.el.cardLayer && G.el.cardLayer.children.length) { G.dismissCard(); return; }
@@ -2971,6 +3353,9 @@
     if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
     G.dismissCard = null; G.cardPid = null;
     G.el.timer = G.el.timerTxt = null;
+    hushTalk(); G.incoming = {};
+    if (G.cashWait) Object.keys(G.cashWait).forEach(function (k) { clearTimeout(G.cashWait[k]); });
+    G.cashWait = {};
   }
   function leaveGameScreen() {
     endShake(false);
@@ -2985,6 +3370,10 @@
     var side = buildSidebar();
     G.el.side = side;
     scr.appendChild(h('div', { class: 'game-layout' }, h('div', { class: 'board-wrap' }, board, G.el.overlay), side));
+    G.el.fx = h('div', { class: 'fx-layer' });
+    G.el.talkLive = h('div', { class: 'sr', 'aria-live': 'polite' });
+    scr.appendChild(G.el.fx);
+    scr.appendChild(G.el.talkLive);
     setScreen('game', scr);
     guard('dice-place', placeDiceStatic);              // the dice need their real size to sit on the table
     G.gameKey = keyOf(st);
@@ -3011,7 +3400,14 @@
     guard('tokens', function () { ensureTokens(st); syncTokenPositions(st); placeTokens(st); });
     guard('board', function () { renderBoard(st); });
     guard('dice', function () { showDiceStatic(st.dice); });
+    G.cashLag = (!fresh && prev) ? cashLagFor(st) : 0;
     renderSidebar(st, ctx);
+    G.cashLag = 0;
+    if (!fresh && prev && st.seq > prev.seq) {
+      guard('money', function () { moneyFlights(st); });
+      guard('deeds', function () { deedFlights(st, prev); });
+      guard('talk', function () { tableTalk(st, prev); });
+    }
     guard('stage', function () { renderStage(st); });
     guard('modals', function () { G.modals.slice().forEach(function (m) { if (!m.closed && m.opts.onState) m.opts.onState(st, m); }); });
     if (!fresh && prev) guard('events', function () { eventToasts(st); eventSounds(st); });
