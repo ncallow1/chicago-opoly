@@ -167,6 +167,7 @@
     eye: S24 + '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>',
     sound: S24 + '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>',
     mute: S24 + '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>',
+    table: S24 + '<path d="M3 10.5l4-5h10l4 5z"/><path d="M5 10.5v7M19 10.5v7M3 10.5h18"/></svg>',
     timer: S24 + '<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 1.5M9.5 2.5h5"/></svg>'
   };
 
@@ -465,6 +466,15 @@
         noise(t + 0.5, 0.05, 0.34, 'bandpass', 1700, 3); tone('triangle', 420, t + 0.5, 0.002, 0.05, 0.08, 300);
         noise(t + 0.57, 0.04, 0.22, 'bandpass', 2100, 3);
       },
+      rattle: function (t) {                              // dice knocking together in a cupped hand
+        for (var i = 0; i < 4; i++) {
+          var at = t + i * 0.045 + Math.random() * 0.02, k = 0.8 - i * 0.12;
+          noise(at, 0.025, 0.3 * k, 'bandpass', 2400 + Math.random() * 1800, 2.6);
+          tone('triangle', 900 + Math.random() * 600, at, 0.002, 0.02, 0.035 * k);
+        }
+      },
+      clack: function (t) { noise(t, 0.05, 0.36, 'bandpass', 1700, 3); tone('triangle', 420, t, 0.002, 0.05, 0.09, 300); noise(t + 0.09, 0.03, 0.16, 'bandpass', 2300, 3); },
+      clack2: function (t) { noise(t, 0.04, 0.24, 'bandpass', 2100, 3); tone('triangle', 470, t, 0.002, 0.04, 0.06, 330); noise(t + 0.12, 0.025, 0.1, 'bandpass', 2600, 3); },
       hop: function (t) { tone('sine', 1350 + Math.random() * 260, t, 0.002, 0.035, 0.06); },
       cashIn: function (t) { tone('triangle', 1046.5, t, 0.004, 0.08, 0.2); tone('triangle', 1568, t + 0.07, 0.004, 0.24, 0.18); tone('sine', 3136, t + 0.07, 0.002, 0.14, 0.04); },
       cashOut: function (t) { tone('triangle', 784, t, 0.004, 0.08, 0.16); tone('triangle', 523.25, t + 0.08, 0.004, 0.2, 0.14); },
@@ -607,9 +617,19 @@
     G.tip = h('div', { class: 'tip', 'aria-hidden': 'true' });
     [G.connBanner, G.modalRoot, G.toastBox, G.tip].forEach(function (n) { doc.body.appendChild(n); });
     doc.addEventListener('keydown', onKey);
+    doc.addEventListener('keyup', function (e) { if (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') { if (G.shake && G.shake.src === 'key') e.preventDefault(); throwHeld('key'); } });
+    doc.addEventListener('pointerup', function () { throwHeld('pointer'); }, true);
+    doc.addEventListener('pointercancel', function () { throwHeld('pointer'); }, true);
+    root.addEventListener('blur', function () { throwHeld('key'); throwHeld('pointer'); });
+    applyView();
     doc.addEventListener('pointerdown', SFX.unlock, true);          // audio may only start from a user gesture
     doc.addEventListener('keydown', SFX.unlock, true);
-    root.addEventListener('resize', function () { hideTip(); fitNamesSoon(150); });
+    var diceTimer = null;
+    root.addEventListener('resize', function () {
+      hideTip(); fitNamesSoon(150);
+      if (diceTimer) clearTimeout(diceTimer);
+      diceTimer = setTimeout(function () { if (G.screen === 'game' && !G.animating) guard('dice-resize', placeDiceStatic); }, 200);
+    });
     try { if (doc.fonts && doc.fonts.addEventListener) doc.fonts.addEventListener('loadingdone', function () { fitNamesSoon(50); }); } catch (e) { /* ignore */ }
     var onTheme = function () { if (G.screen === 'game' && G.state) guard('theme', function () { G.lastLogKey = ''; renderSidebar(G.state, G.ctx); }); };
     if (root.MutationObserver) new root.MutationObserver(onTheme).observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -1104,7 +1124,7 @@
           grid.appendChild(h('div', { class: 'howto-item' }, h('span', { class: 'howto-n', text: String(i + 1) }), h('div', null, h('h3', { text: it[0] }), h('p', { text: it[1] }))));
         });
         body.appendChild(grid);
-        var keys = [['Space / Enter', 'Roll, or end your turn'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
+        var keys = [['Space / Enter', 'Roll (hold to shake), or end your turn'], ['V', 'Switch between the 3D table and the flat board'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
         var kt = h('div', { class: 'keys' }, h('h3', null, icon('keyboard'), 'Keyboard'));
         keys.forEach(function (k) { kt.appendChild(h('div', { class: 'key-row' }, h('kbd', { text: k[0] }), h('span', { text: k[1] }))); });
         body.appendChild(kt);
@@ -1191,9 +1211,11 @@
     G.focusIdx = 0;
     for (var i = 0; i < 40; i++) { var sp = buildSpace(i); G.el.spaces.push(sp); grid.appendChild(sp); }
     grid.appendChild(buildCenter());
+    grid.appendChild(buildDiceLayer());
     G.el.tokens = h('div', { class: 'token-layer', 'aria-hidden': 'true' });
     grid.appendChild(G.el.tokens);
     board.appendChild(grid);
+    G.el.overlay = buildOverlay();
     return board;
   }
   function buildSpace(i) {
@@ -1273,7 +1295,7 @@
     return c;
   }
 
-  // ---------------------------------------------------------------- centre: flag field, title, dice, decks
+  // ---------------------------------------------------------------- centre: flag field, title, decks
   var PIPS = { 1: [5], 2: [3, 7], 3: [3, 5, 7], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] };
   var FACE_ROT = { 1: [0, 0], 2: [-90, 0], 3: [0, -90], 4: [0, 90], 5: [90, 0], 6: [0, 180] };
   var TILT = 'rotateX(-17deg) rotateY(21deg) ';
@@ -1285,85 +1307,281 @@
     c.appendChild(h('div', { class: 'c-title', 'aria-hidden': 'true', style: { '--tl': String(Math.min(1, 17 / Math.max(6, len))) } },
       h('span', { class: 'ct-main', text: tp.main }), tp.accent ? h('span', { class: 'ct-accent', text: tp.accent }) : null));
     for (var k = 1; k <= 4; k++) c.appendChild(h('div', { class: 'c-star cs' + k, 'aria-hidden': 'true', html: GLYPH.redstar }));
-    G.el.dice = h('div', { class: 'dice', role: 'img', 'aria-label': 'Dice' }, buildDie(), buildDie());
-    c.appendChild(G.el.dice);
-    G.el.diceNote = h('div', { class: 'dice-note', 'aria-live': 'polite' });
-    c.appendChild(G.el.diceNote);
     c.appendChild(h('div', { class: 'decks', 'aria-hidden': 'true' }, deckPile('chance'), deckPile('chest')));
-    G.el.stage = h('div', { class: 'stage' });
-    c.appendChild(G.el.stage);
-    G.el.cardLayer = h('div', { class: 'card-layer' });
-    c.appendChild(G.el.cardLayer);
     return c;
+  }
+  // Panels (buy / auction / debt / trade), drawn cards and the dice note sit on an untilted overlay above the
+  // board's centre, so they stay readable when the board is shown as a tilted table.
+  function buildOverlay() {
+    var o = h('div', { class: 'board-overlay' });
+    G.el.diceNote = h('div', { class: 'dice-note', 'aria-live': 'polite' });
+    o.appendChild(G.el.diceNote);
+    G.el.stage = h('div', { class: 'stage' });
+    o.appendChild(G.el.stage);
+    G.el.cardLayer = h('div', { class: 'card-layer' });
+    o.appendChild(G.el.cardLayer);
+    return o;
   }
   function deckPile(deck) {
     return h('div', { class: 'deck deck-' + deck }, h('div', { class: 'deck-card d3' }), h('div', { class: 'deck-card d2' }),
       h('div', { class: 'deck-card d1' }, h('div', { class: 'deck-gl', html: deck === 'chance' ? GLYPH.gust : GLYPH.twoflat }), h('span', { class: 'deck-nm', text: DECK_NAMES[deck] })));
   }
-  function buildDie() {
+
+  // ---------------------------------------------------------------- table view and pace (per browser)
+  var PACE = { relaxed: 1.45, normal: 1, fast: 0.55 };
+  function viewName() { return store.get('wct.view') === 'flat' ? 'flat' : 'table'; }
+  function isTable() { return doc.documentElement.getAttribute('data-view') !== 'flat'; }
+  function paceName() { var p = store.get('wct.pace'); return PACE[p] ? p : 'normal'; }
+  // how long an animation takes: the player's pace, sped up when the screen is catching up on a backlog
+  function paceK(mode) { return mode === 'fast' ? Math.min(0.45, PACE[paceName()]) : PACE[paceName()]; }
+  function applyView() { doc.documentElement.setAttribute('data-view', viewName()); }
+  function setView(v) {
+    store.set('wct.view', v === 'flat' ? 'flat' : 'table');
+    applyView();
+    guard('dice-view', placeDiceStatic);
+    fitNamesSoon(120);
+  }
+  function openTableSettings() {
+    openModal({ title: 'Table', cls: 'table-m', render: function (body, m) {
+      body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'View' }), h('span', { text: 'A tilted 3D table, or the board laid flat. Press V to switch.' })),
+        segmented([{ v: 'table', t: '3D table' }, { v: 'flat', t: 'Flat' }], viewName(), function (v) { setView(v); m.refresh(); }, 'View')));
+      body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Pace' }), h('span', { text: 'How quickly dice, tokens and cards move.' })),
+        segmented([{ v: 'relaxed', t: 'Relaxed' }, { v: 'normal', t: 'Normal' }, { v: 'fast', t: 'Fast' }], paceName(), function (v) { store.set('wct.pace', v); m.refresh(); }, 'Pace')));
+      body.appendChild(h('p', { class: 'ts-tip' }, icon('dice'), h('span', { text: 'Hold Roll dice (or Space) to shake the dice in your hand, then let go to throw.' })));
+    }, actions: [{ label: 'Done', cls: 'primary', close: true }] });
+  }
+
+  // ---------------------------------------------------------------- dice on the table
+  // Two real 3D dice live on a layer over the whole board (in board %). Between rolls they rest where they
+  // landed; a roll gathers them into the roller's hand at their seat, shakes them and throws them across
+  // the table. A human can hold the Roll button (or Space) to shake for as long as they like.
+  function buildDiceLayer() {
+    G.el.dice = h('div', { class: 'dice dice-layer idle', role: 'img', 'aria-label': 'Dice' }, buildDie(0), buildDie(1));
+    G.diceRest = [{ x: 45.5, y: 75, yaw: -9 }, { x: 54.5, y: 75.6, yaw: 12 }];
+    placeDiceStatic();
+    return G.el.dice;
+  }
+  function buildDie(k) {
     var die = h('div', { class: 'die' });
     for (var v = 1; v <= 6; v++) {
       var face = h('div', { class: 'face f' + v });
       for (var p = 1; p <= 9; p++) face.appendChild(h('span', { class: PIPS[v].indexOf(p) >= 0 ? 'pip on' : 'pip' }));
       die.appendChild(face);
     }
-    var wrap = h('div', { class: 'die-wrap' }, h('div', { class: 'die-shadow' }), die);
-    setDie(wrap, 1 + Math.floor(Math.random() * 6));
+    var wrap = h('div', { class: 'die-wrap', 'data-k': String(k) }, h('div', { class: 'die-shadow' }), h('div', { class: 'die-lift' }, die));
+    wrap.setAttribute('data-v', String(1 + Math.floor(Math.random() * 6)));
     return wrap;
   }
   function dieOf(wrap) { return wrap.querySelector('.die'); }
-  function setDie(wrap, v) {
-    var die = dieOf(wrap), r = FACE_ROT[v] || FACE_ROT[1];
-    die.style.transition = 'none';
-    die.style.transform = TILT + 'rotateX(' + r[0] + 'deg) rotateY(' + r[1] + 'deg)';
+  function liftOf(wrap) { return wrap.querySelector('.die-lift'); }
+  function shadowOf(wrap) { return wrap.querySelector('.die-shadow'); }
+  function dsPx() { var w = G.el.dice && G.el.dice.querySelector('.die-wrap'); return (w && w.offsetWidth) || 30; }
+  // the cube's orientation: face v up (on the table) or toward the viewer (flat board), turned by yaw
+  function dieT(v, yaw, sx, sy) {
+    var r = FACE_ROT[v] || FACE_ROT[1];
+    var rot = 'rotateX(' + (r[0] + (sx || 0)) + 'deg) rotateY(' + (r[1] + (sy || 0)) + 'deg)';
+    return isTable() ? 'rotateZ(' + (yaw || 0) + 'deg) translateZ(' + (dsPx() / 2).toFixed(1) + 'px) ' + rot
+      : 'rotateZ(' + ((yaw || 0) * 0.4) + 'deg) ' + TILT + rot;
+  }
+  // height above the table, in die sizes
+  function liftT(hgt) {
+    var px = (hgt * dsPx()).toFixed(1);
+    return isTable() ? 'translateZ(' + px + 'px)' : 'translateY(' + (-hgt * dsPx() * 0.9).toFixed(1) + 'px) scale(' + (1 + hgt * 0.12).toFixed(3) + ')';
+  }
+  function shadowT(hgt) { return 'scale(' + Math.max(0.45, 1 - hgt * 0.22).toFixed(3) + ')'; }
+  function setDie(wrap, v, pos) {
+    var die = dieOf(wrap);
     wrap.setAttribute('data-v', String(v));
+    if (pos) { wrap.style.left = pos.x.toFixed(2) + '%'; wrap.style.top = pos.y.toFixed(2) + '%'; wrap.setAttribute('data-yaw', String(pos.yaw || 0)); }
+    die.style.transform = dieT(v, +(wrap.getAttribute('data-yaw') || 0));
+    liftOf(wrap).style.transform = liftT(0);
+    shadowOf(wrap).style.transform = shadowT(0);
+    shadowOf(wrap).style.opacity = '';
     markFront(wrap, v);
   }
-  // the face showing the rolled number is drawn at full strength; the two side faces are dimmed so the
-  // dice read unambiguously (FACE_ROT[v] turns face .f<v> toward the viewer)
+  // the face showing the rolled number is drawn at full strength; the others are dimmed so the dice read
+  // unambiguously at rest
   function markFront(wrap, v) {
     [].forEach.call(wrap.querySelectorAll('.face'), function (f) { f.classList.toggle('front', f.classList.contains('f' + v)); });
     wrap.classList.remove('spin');
   }
+  function placeDiceStatic() {
+    if (!G.el.dice || G.shake) return;
+    [].forEach.call(G.el.dice.querySelectorAll('.die-wrap'), function (w, k) { cancelAnims(w); setDie(w, +w.getAttribute('data-v') || 1, G.diceRest[k]); });
+  }
+  function cancelAnims(wrap) {
+    [wrap, liftOf(wrap), dieOf(wrap), shadowOf(wrap)].forEach(function (n) {
+      try { if (n && n.getAnimations) n.getAnimations().forEach(function (a) { a.cancel(); }); } catch (e) { /* ignore */ }
+    });
+  }
   function showDiceStatic(d) {
     if (!G.el.dice) return;
     var wraps = G.el.dice.querySelectorAll('.die-wrap');
-    if (d && d.length === 2) {
+    if (d && d.length === 2 && !G.shake) {
       if (wraps[0].getAttribute('data-v') !== String(d[0])) setDie(wraps[0], d[0]);
       if (wraps[1].getAttribute('data-v') !== String(d[1])) setDie(wraps[1], d[1]);
       G.el.dice.setAttribute('aria-label', 'Dice show ' + d[0] + ' and ' + d[1]);
     }
-    G.el.dice.classList.toggle('idle', !d);
+    G.el.dice.classList.toggle('idle', !d && !G.shake);
     noteDice(d);
   }
   function noteDice(d) {
     if (!G.el.diceNote) return;
-    if (!d || d.length !== 2) { G.el.diceNote.textContent = ''; return; }
+    if (!d || d.length !== 2) { G.el.diceNote.textContent = ''; G.el.diceNote.classList.remove('dbl', 'show'); return; }
     G.el.diceNote.textContent = (d[0] === d[1] ? 'Doubles · ' : 'Rolled ') + (d[0] + d[1]);
     G.el.diceNote.classList.toggle('dbl', d[0] === d[1]);
+    G.el.diceNote.classList.add('show');
   }
-  function animDice(d, mode) {
+  // where a player sits: the first player this screen controls sits at the near edge, everyone else around
+  // the table in turn order (clockwise, like play on the board)
+  function seatPoint(pid) {
+    var st = G.state, ps = (st && st.players) || [], n = Math.max(1, ps.length);
+    var ix = function (id) { for (var i = 0; i < ps.length; i++) if (ps[i].id === id) return i; return 0; };
+    var me = (G.ctx && G.ctx.controllable && G.ctx.controllable[0]) || (ps[0] && ps[0].id);
+    var k = (ix(pid) - ix(me) + n) % n, a = Math.PI / 2 + k * 2 * Math.PI / n;
+    return { x: 50 + Math.cos(a) * 31, y: 50 + Math.sin(a) * 30 };
+  }
+  function handPos(pid, k) {
+    var s = seatPoint(pid), dx = s.x - 50, dy = s.y - 50, l = Math.sqrt(dx * dx + dy * dy) || 1;
+    var side = (k ? 1 : -1) * 3.4;               // the two dice sit side by side across the throw direction
+    return { x: s.x - dy / l * side, y: s.y + dx / l * side, yaw: (k ? 14 : -11) };
+  }
+  // ---- hold to shake
+  function startShake(pid, src) {
+    if (!G.el.dice || G.shake || reduced()) return;
+    var wraps = G.el.dice.querySelectorAll('.die-wrap');
+    G.shake = { pid: pid, src: src, t0: Date.now(), released: false, anims: [] };
+    G.el.dice.classList.remove('idle');
+    G.el.dice.classList.add('in-hand');
+    [].forEach.call(wraps, function (w, k) {
+      cancelAnims(w);
+      var to = handPos(pid, k), from = { x: parseFloat(w.style.left) || 50, y: parseFloat(w.style.top) || 75 };
+      w.style.left = to.x.toFixed(2) + '%'; w.style.top = to.y.toFixed(2) + '%';
+      w.classList.add('spin');
+      try {
+        w.animate([{ left: from.x + '%', top: from.y + '%' }, { left: to.x + '%', top: to.y + '%' }], { duration: 260, easing: 'ease-out' });
+        liftOf(w).style.transform = liftT(1.5);
+        shadowOf(w).style.transform = shadowT(1.5);
+        G.shake.anims.push(liftOf(w).animate([
+          { transform: liftT(1.5) }, { transform: liftT(1.8) + ' translate(' + (k ? 3 : -3) + 'px, -2px)' },
+          { transform: liftT(1.35) + ' translate(' + (k ? -2 : 2) + 'px, 2px)' }, { transform: liftT(1.5) }
+        ], { duration: 190 + k * 23, iterations: Infinity }));
+        G.shake.anims.push(dieOf(w).animate([
+          { transform: dieT(1 + k, 0, 0, 0) }, { transform: dieT(1 + k, 120, 180, 90) }, { transform: dieT(1 + k, 240, 360, 180) }
+        ], { duration: 330 + k * 40, iterations: Infinity }));
+      } catch (e) { /* ignore */ }
+    });
+    SFX.play('rattle');
+    G.shake.sound = setInterval(function () { SFX.play('rattle'); }, 240);
+    G.shake.safety = setTimeout(function () { if (G.shake && !G.shake.released) releaseShake(); }, 12000);
+  }
+  // let go: the throw itself plays when the roll comes back (straight away in a local game)
+  function releaseShake() {
+    var s = G.shake;
+    if (!s || s.released) return null;
+    s.released = true;
+    s.power = Math.max(0.25, Math.min(1, (Date.now() - s.t0) / 1400));
+    clearTimeout(s.safety);
+    s.safety = setTimeout(function () { endShake(true); }, 7000);      // the roll never came (refused, or lost)
+    return s;
+  }
+  function endShake(backToRest) {
+    var s = G.shake;
+    if (!s) return;
+    G.shake = null;
+    clearInterval(s.sound); clearTimeout(s.safety);
+    s.anims.forEach(function (a) { try { a.cancel(); } catch (e) { /* ignore */ } });
+    if (G.el.dice) G.el.dice.classList.remove('in-hand');
+    if (backToRest) placeDiceStatic();
+  }
+  // ---- the throw
+  function animDice(d, mode, pid) {
     if (!G.el.dice || !d || d.length !== 2) return Promise.resolve();
     var wraps = G.el.dice.querySelectorAll('.die-wrap');
     G.el.dice.classList.remove('idle');
-    if (mode !== 'skip') SFX.play('dice');
-    if (mode === 'skip' || reduced()) { setDie(wraps[0], d[0]); setDie(wraps[1], d[1]); noteDice(d); return Promise.resolve(); }
-    var dur = mode === 'fast' ? 360 : 620;
-    G.el.diceNote.textContent = '';
-    [0, 1].forEach(function (k) {
-      var wrap = wraps[k], die = dieOf(wrap), r = FACE_ROT[d[k]] || FACE_ROT[1];
-      var sx = (k ? -1 : 1) * (1 + Math.floor(Math.random() * 2)) * 360, sy = (k ? 1 : -1) * (1 + Math.floor(Math.random() * 2)) * 360;
-      die.style.transition = 'none';
-      die.style.transform = TILT + 'rotateX(' + (r[0] + sx) + 'deg) rotateY(' + (r[1] + sy) + 'deg)';
-      void die.offsetWidth;
-      die.style.transition = 'transform ' + dur + 'ms cubic-bezier(.18,.72,.28,1)';
-      die.style.transform = TILT + 'rotateX(' + r[0] + 'deg) rotateY(' + r[1] + 'deg)';
-      wrap.setAttribute('data-v', String(d[k]));
-      wrap.style.setProperty('--roll', dur + 'ms');
-      wrap.classList.add('spin');
-      wrap.classList.remove('rolling'); void wrap.offsetWidth; wrap.classList.add('rolling');
+    G.el.dice.setAttribute('aria-label', 'Dice show ' + d[0] + ' and ' + d[1]);
+    var held = G.shake, power = held && held.power ? held.power : 0.6;
+    if (held) endShake(false);
+    if (mode === 'skip' || reduced()) {
+      if (mode !== 'skip') SFX.play('clack');
+      [0, 1].forEach(function (k) { cancelAnims(wraps[k]); setDie(wraps[k], d[k], G.diceRest[k]); });
+      noteDice(d);
+      return Promise.resolve();
+    }
+    var K = paceK(mode);
+    G.el.diceNote.classList.remove('show');
+    // a computer player or someone online picks the dice up and gives them a quick shake first
+    var pre = Promise.resolve();
+    if (!held && pid) {
+      var gather = Math.round(300 * K), shake = Math.round(340 * K);
+      [0, 1].forEach(function (k) {
+        var w = wraps[k], to = handPos(pid, k), from = { x: parseFloat(w.style.left) || 50, y: parseFloat(w.style.top) || 75 };
+        cancelAnims(w);
+        w.classList.add('spin');
+        try {
+          w.animate([{ left: from.x + '%', top: from.y + '%' }, { left: to.x + '%', top: to.y + '%' }], { duration: gather, easing: 'ease-in-out', fill: 'forwards' });
+          liftOf(w).animate([{ transform: liftT(0) }, { transform: liftT(1.5) }], { duration: gather, easing: 'ease-out', fill: 'forwards' });
+          shadowOf(w).animate([{ transform: shadowT(0) }, { transform: shadowT(1.5) }], { duration: gather, fill: 'forwards' });
+        } catch (e) { /* ignore */ }
+        w.style.left = to.x.toFixed(2) + '%'; w.style.top = to.y.toFixed(2) + '%';
+      });
+      SFX.play('rattle', Math.round(gather * 0.6));
+      pre = wait(gather).then(function () {
+        [0, 1].forEach(function (k) {
+          try {
+            liftOf(wraps[k]).animate([{ transform: liftT(1.5) }, { transform: liftT(1.8) + ' translate(3px,-2px)' }, { transform: liftT(1.35) + ' translate(-2px,2px)' }, { transform: liftT(1.5) }],
+              { duration: Math.round(shake / 2), iterations: 2 });
+            dieOf(wraps[k]).animate([{ transform: dieT(3, 0, 0, 0) }, { transform: dieT(3, 200, 300, 160) }], { duration: shake });
+          } catch (e) { /* ignore */ }
+        });
+        SFX.play('rattle', 60);
+        return wait(shake);
+      });
+    }
+    return pre.then(function () { return throwDice(wraps, d, K, power); });
+  }
+  function throwDice(wraps, d, K, power) {
+    var dur = Math.round((950 + 300 * power) * K);
+    // where they come to rest: somewhere open in the middle of the table, side by side-ish
+    var cx = 38 + Math.random() * 24, cy = 50 + Math.random() * 20, ang = Math.random() * Math.PI, gap = 6 + Math.random() * 3;
+    var land = [0, 1].map(function (k) {
+      var s = k ? 1 : -1;
+      return { x: cx + s * Math.cos(ang) * gap / 2, y: cy + s * Math.sin(ang) * gap / 2, yaw: Math.round(Math.random() * 70 - 35) };
     });
-    return wait(dur + 30).then(function () { [0, 1].forEach(function (k) { wraps[k].classList.remove('rolling'); markFront(wraps[k], d[k]); }); noteDice(d); });
+    G.diceRest = land;
+    SFX.play('clack', Math.round(dur * 0.36));
+    SFX.play('clack2', Math.round(dur * 0.42));
+    var done = [0, 1].map(function (k) {
+      var w = wraps[k], from = { x: parseFloat(w.style.left) || 50, y: parseFloat(w.style.top) || 75 }, to = land[k];
+      cancelAnims(w);
+      w.classList.add('spin');
+      var at = function (f) { return { left: (from.x + (to.x - from.x) * f).toFixed(2) + '%', top: (from.y + (to.y - from.y) * f).toFixed(2) + '%' }; };
+      var h0 = 1.5, b = 0.55 + power * 0.5;
+      var turns = 2 + Math.round(power * 2) + k;
+      var sx = (k ? -1 : 1) * 360 * turns, sy = (k ? 1 : -1) * 360 * (turns - 1), yaw0 = (k ? 1 : -1) * (180 + Math.random() * 180);
+      try {
+        w.animate([at(0), Object.assign(at(0.66), { offset: 0.36 }), Object.assign(at(0.9), { offset: 0.7 }), at(1)], { duration: dur, easing: 'cubic-bezier(.2,.6,.35,1)' });
+        liftOf(w).animate([
+          { transform: liftT(h0), offset: 0, easing: 'ease-in' }, { transform: liftT(0), offset: 0.36, easing: 'ease-out' },
+          { transform: liftT(b), offset: 0.53, easing: 'ease-in' }, { transform: liftT(0), offset: 0.7, easing: 'ease-out' },
+          { transform: liftT(b * 0.3), offset: 0.8, easing: 'ease-in' }, { transform: liftT(0), offset: 0.88 }, { transform: liftT(0), offset: 1 }
+        ], { duration: dur });
+        shadowOf(w).animate([
+          { transform: shadowT(h0), offset: 0 }, { transform: shadowT(0), offset: 0.36 }, { transform: shadowT(b), offset: 0.53 },
+          { transform: shadowT(0), offset: 0.7 }, { transform: shadowT(0), offset: 1 }
+        ], { duration: dur });
+        dieOf(w).animate([
+          { transform: dieT(d[k], yaw0, sx, sy), offset: 0 },
+          { transform: dieT(d[k], yaw0 * 0.35 + to.yaw, sx * 0.3, sy * 0.3), offset: 0.55 },
+          { transform: dieT(d[k], to.yaw + (k ? 6 : -6), 0, 0), offset: 0.82 },
+          { transform: dieT(d[k], to.yaw, 0, 0), offset: 1 }
+        ], { duration: dur, easing: 'cubic-bezier(.25,.7,.3,1)' });
+      } catch (e) { /* ignore */ }
+      setDie(w, d[k], to);                               // the final pose the animations settle into
+      w.classList.add('spin');
+      return wait(dur + 20).then(function () { cancelAnims(w); setDie(w, d[k], to); });
+    });
+    return Promise.all(done).then(function () { noteDice(d); return wait(Math.round(160 * K)); });
   }
 
   // ---------------------------------------------------------------- dynamic board state
@@ -1412,11 +1630,11 @@
     st.players.forEach(function (p) {
       var el = G.tokEls[p.id];
       if (!el) {
-        el = h('div', { class: 'tok', 'data-pid': p.id }, h('div', { class: 'tok-in' }));
+        el = h('div', { class: 'tok', 'data-pid': p.id }, h('div', { class: 'tok-sh' }), h('div', { class: 'tok-lift' }, h('div', { class: 'tok-in' })));
         G.el.tokens.appendChild(el);
         G.tokEls[p.id] = el;
       }
-      if (el.getAttribute('data-tok') !== p.token) { el.setAttribute('data-tok', p.token); el.firstChild.innerHTML = tokenSVG(p.token); }
+      if (el.getAttribute('data-tok') !== p.token) { el.setAttribute('data-tok', p.token); el.querySelector('.tok-in').innerHTML = tokenSVG(p.token); }
       el.style.setProperty('--pc', safeColor(p.color));
       el.setAttribute('title', p.name);
       if (!G.tokenPos[p.id]) G.tokenPos[p.id] = { idx: p.pos, jailed: !!p.inJail };
@@ -1448,11 +1666,25 @@
       });
     });
   }
-  function hop(el, ms) {
-    var inn = el.firstChild;
-    if (!inn || !inn.animate) return;
+  // a hop from one space to the next: up off the table and down again, its shadow shrinking under it
+  function hopT(el, f) {
+    var px = (el.offsetWidth || 30) * f;
+    return isTable() ? 'translateZ(' + (px * 0.95).toFixed(1) + 'px)' : 'translateY(' + (-px * 0.42).toFixed(1) + 'px) scale(' + (1 + f * 0.08).toFixed(3) + ')';
+  }
+  function hop(el, ms, big) {
+    var lift = el.querySelector('.tok-lift'), sh = el.querySelector('.tok-sh'), f = big ? 1 : 0.62;
+    if (!lift || !lift.animate) return;
     try {
-      inn.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-34%)', offset: 0.45 }, { transform: 'translateY(0)' }], { duration: ms, easing: 'ease-out' });
+      lift.animate([{ transform: hopT(el, 0), easing: 'ease-out' }, { transform: hopT(el, f), offset: 0.45, easing: 'ease-in' }, { transform: hopT(el, 0) }], { duration: ms });
+      if (sh) sh.animate([{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(.55)', opacity: 0.45, offset: 0.45 }, { transform: 'scale(1)', opacity: 1 }], { duration: ms });
+    } catch (e) { /* ignore */ }
+  }
+  function land(el, ms) {                         // a small settle when the token comes to rest
+    var lift = el.querySelector('.tok-lift');
+    if (!lift || !lift.animate) return;
+    try {
+      lift.animate(isTable() ? [{ transform: 'scale(1)' }, { transform: 'scale(1.08, .9)', offset: 0.35 }, { transform: 'scale(1)' }]
+        : [{ transform: 'scale(1)' }, { transform: 'scale(1.1, .9)', offset: 0.35 }, { transform: 'scale(1)' }], { duration: ms, easing: 'ease-out' });
     } catch (e) { /* ignore */ }
   }
   function animMove(ev, st, mode) {
@@ -1462,35 +1694,46 @@
     var tp = G.tokenPos[pid] || (G.tokenPos[pid] = { idx: ev.from, jailed: false });
     if (typeof ev.from === 'number' && tp.idx !== ev.from) { tp.idx = ev.from; tp.jailed = false; placeTokens(st); }
     var landJailed = ev.to === 10 && (ev.path === 'jump' || !!(p && p.inJail && ev.path === 'jump'));
+    var K = paceK(mode), lift = el.querySelector('.tok-lift');
     if (ev.path === 'jump' || mode === 'skip' || reduced()) {
+      if (ev.path === 'jump' && mode !== 'skip' && !reduced() && lift && lift.animate) {
+        // picked up and set down somewhere else (Go To Jail): lift off, vanish, reappear and drop
+        var up = Math.round(260 * K);
+        try { lift.animate([{ transform: hopT(el, 0), opacity: 1 }, { transform: hopT(el, 1.6), opacity: 0 }], { duration: up, easing: 'ease-in', fill: 'forwards' }); } catch (e) { /* ignore */ }
+        return wait(up).then(function () {
+          tp.idx = ev.to; tp.jailed = landJailed;
+          el.classList.add('snap'); placeTokens(st); void el.offsetWidth; el.classList.remove('snap');
+          try {
+            lift.getAnimations().forEach(function (a) { a.cancel(); });
+            lift.animate([{ transform: hopT(el, 1.6), opacity: 0 }, { transform: hopT(el, 0), opacity: 1 }], { duration: Math.round(300 * K), easing: 'cubic-bezier(.5,0,.75,0)' });
+          } catch (e) { /* ignore */ }
+          return wait(Math.round(320 * K)).then(function () { land(el, 220); SFX.play('hop'); });
+        });
+      }
       tp.idx = ev.to; tp.jailed = landJailed;
       el.classList.add('snap');
       placeTokens(st);
       void el.offsetWidth;
       el.classList.remove('snap');
-      if (ev.path === 'jump' && mode !== 'skip' && !reduced() && el.firstChild.animate) {
-        try { el.firstChild.animate([{ transform: 'scale(1.6)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], { duration: 260, easing: 'ease-out' }); } catch (e) { /* ignore */ }
-        return wait(280);
-      }
       return Promise.resolve();
     }
     var dir = ev.path === 'back' ? -1 : 1;
     var steps = dir > 0 ? (ev.to - tp.idx + 40) % 40 : (tp.idx - ev.to + 40) % 40;
-    var stepMs = mode === 'fast' ? 45 : 90;
+    var stepMs = Math.round((mode === 'fast' ? 70 : 165) * K);
     el.style.setProperty('--step', stepMs + 'ms');
     el.classList.add('moving');
     tp.jailed = false;
     var n = 0;
     return new Promise(function (resolve) {
       function step() {
-        if (n >= steps) { el.classList.remove('moving'); placeTokens(st); resolve(); return; }
+        if (n >= steps) { el.classList.remove('moving'); placeTokens(st); land(el, Math.round(240 * Math.max(0.6, K))); setTimeout(resolve, Math.round(120 * K)); return; }
         n++;
         tp.idx = (tp.idx + dir + 40) % 40;
         var xy = tokenXY(tp.idx, 0, 1, false);
         el.style.left = xy.x.toFixed(3) + '%';
         el.style.top = xy.y.toFixed(3) + '%';
-        hop(el, stepMs);
-        SFX.play('hop');
+        hop(el, stepMs, n === steps);
+        SFX.play('hop', Math.round(stepMs * 0.85));
         setTimeout(step, stepMs);
       }
       step();
@@ -1505,6 +1748,7 @@
       icon('flag'), h('span', { class: 'lbl', text: 'End game' }));
     G.el.headBtns = h('div', { class: 'head-btns' },
       h('button', { class: 'btn icon ghost', type: 'button', title: 'How to play', 'aria-label': 'How to play', onclick: showHowTo }, icon('help')),
+      h('button', { class: 'btn icon ghost', type: 'button', title: 'Table view and pace', 'aria-label': 'Table view and pace', onclick: openTableSettings }, icon('table')),
       muteButton(), G.el.endBtn,
       h('button', { class: 'btn ghost sm', type: 'button', title: 'Leave the game', 'aria-label': 'Leave', onclick: askLeave }, icon('leave'), h('span', { class: 'lbl', text: 'Leave' })));
     side.appendChild(h('div', { class: 'card side-head' },
@@ -1651,6 +1895,28 @@
     if (extra && extra.disabled) { b.disabled = true; b.setAttribute('data-off', '1'); }
     return b;
   }
+  // Roll: press and hold to shake the dice in your hand, let go to throw. A plain click throws straight away.
+  function rollBtn(label, actor) {
+    var b = actBtn(label, 'primary roll-btn', 'Space', function () {
+      if (G.shakeThrownAt && Date.now() - G.shakeThrownAt < 700) return;     // the release already rolled
+      act(actor, { type: 'roll' });
+    }, 'dice');
+    b.title = 'Hold to shake, let go to throw';
+    b.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || G.busy || G.animating || b.disabled) return;
+      startShake(actor, 'pointer');
+    });
+    return b;
+  }
+  function throwHeld(src) {
+    if (!G.shake || G.shake.src !== src || G.shake.released) return;
+    var pid = G.shake.pid;
+    releaseShake();
+    G.shakeThrownAt = Date.now();
+    var L = legal(G.state, pid);
+    if (L.indexOf('roll') < 0 || G.busy || G.animating) { endShake(true); return; }
+    act(pid, { type: 'roll' });
+  }
   function act(pid, action) {
     if (!pid || !action) return;
     if (G.busy) { toast('Hang on — waiting for the host…', 'info'); return; }
@@ -1674,7 +1940,7 @@
       box.appendChild(h('p', { class: 'waiting' }, icon('hourglass'), h('span', { text: 'Waiting for ' + pname(st, actor) + '…' })));
     } else {
       var me = playerOf(st, actor);
-      if (has('roll')) box.appendChild(actBtn(st.phase === 'postRoll' ? 'Roll again' : (me && me.inJail ? 'Roll for doubles' : 'Roll dice'), 'primary', 'Space', function () { act(actor, { type: 'roll' }); }, 'dice'));
+      if (has('roll')) box.appendChild(rollBtn(st.phase === 'postRoll' ? 'Roll again' : (me && me.inJail ? 'Roll for doubles' : 'Roll dice'), actor));
       if (st.phase === 'buy' && st.pending) {
         var sp = SPACES[st.pending.idx] || {};
         box.appendChild(actBtn('Buy ' + money(sp.price), 'primary', 'B', function () { act(actor, { type: 'buy' }); }, null,
@@ -2663,14 +2929,17 @@
     var st = G.state, actor = mustAct(st), ctl = isCtl(actor), L = ctl ? legal(st, actor) : [];
     var handled = true;
     if (k === ' ' || k === 'Spacebar' || k === 'Enter') {
-      if (G.busy || G.animating) { e.preventDefault(); return; }
-      if (L.indexOf('roll') >= 0) act(actor, { type: 'roll' });
+      if (G.busy || G.animating || e.repeat || G.shake) { e.preventDefault(); return; }
+      if (L.indexOf('roll') >= 0) { if (reduced()) act(actor, { type: 'roll' }); else startShake(actor, 'key'); }
       else if (L.indexOf('endTurn') >= 0) act(actor, { type: 'endTurn' });
       else handled = false;
     } else if (k === 'b' || k === 'B') {
       if (L.indexOf('buy') >= 0 && !G.busy && !G.animating) act(actor, { type: 'buy' }); else handled = false;
     } else if (k === 'a' || k === 'A') {
       if (L.indexOf('auction') >= 0 && !G.busy && !G.animating) act(actor, { type: 'auction' }); else handled = false;
+    } else if (k === 'v' || k === 'V') {
+      setView(isTable() ? 'flat' : 'table');
+      toast(isTable() ? '3D table view' : 'Flat board view', 'info');
     } else if (k === 'm' || k === 'M') {
       var vp = viewerPid(st);
       if (vp && propsOf(st, vp).length) openManage(vp); else handled = false;
@@ -2704,6 +2973,7 @@
     G.el.timer = G.el.timerTxt = null;
   }
   function leaveGameScreen() {
+    endShake(false);
     G.queue = []; G.state = null; G.gameKey = null; G.animating = false;
     resetGameCaches();
     if (G.connBanner) G.connBanner.hidden = true;
@@ -2714,8 +2984,9 @@
     var board = buildBoard();
     var side = buildSidebar();
     G.el.side = side;
-    scr.appendChild(h('div', { class: 'game-layout' }, h('div', { class: 'board-wrap' }, board), side));
+    scr.appendChild(h('div', { class: 'game-layout' }, h('div', { class: 'board-wrap' }, board, G.el.overlay), side));
     setScreen('game', scr);
+    guard('dice-place', placeDiceStatic);              // the dice need their real size to sit on the table
     G.gameKey = keyOf(st);
     G.gameOverFor = st.phase === 'gameOver' ? G.gameKey : null;        // don't pop the results on a resumed finished game
     G.tick = setInterval(function () { guard('timer', tickTimer); guard('autoplay', tickAuto); }, 1000);
@@ -2839,7 +3110,7 @@
     anim.forEach(function (ev) {
       chain = chain.then(function () {
         var backlog = G.queue.length, mode = backlog > 5 ? 'skip' : backlog > 1 ? 'fast' : 'normal';
-        if (ev.type === 'dice') { if (G.cardPid && G.dismissCard) G.dismissCard(); return animDice(ev.d, mode); }
+        if (ev.type === 'dice') { if (G.cardPid && G.dismissCard) G.dismissCard(); return animDice(ev.d, mode, ev.pid); }
         if (ev.type === 'move') return animMove(ev, st, mode);
         return showCard(ev, st, mode);
       }).catch(function (e) { log('animation failed', e); });

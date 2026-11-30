@@ -661,11 +661,12 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .deck-gl svg { width: 100%; height: auto; }
 .deck-nm { font: 700 max(12px, calc(var(--c) * .03))/1 var(--font-d); text-transform: uppercase; letter-spacing: .04em; color: #0c2233; white-space: nowrap; }
 .deck-chance .deck-gl svg path { stroke: #fff; }
-/* dice */
-.dice { --ds: calc(var(--c) * .086); position: absolute; left: 50%; top: 84.2%; transform: translateX(-50%); display: flex; gap: calc(var(--c) * .034); z-index: 1; }
-.dice.idle { opacity: .55; }
-.die-wrap { position: relative; width: var(--ds); height: var(--ds); perspective: calc(var(--ds) * 9); }
-.die-shadow { position: absolute; left: 4%; right: 4%; bottom: -16%; height: 26%; border-radius: 50%; background: radial-gradient(closest-side, rgba(12, 34, 51, .34), rgba(12, 34, 51, 0)); }
+/* dice: two real 3D dice on a layer over the whole board (positions in board %) */
+.dice-layer { --ds: calc(var(--bs) * .058); position: absolute; inset: 0; z-index: 4; pointer-events: none; transition: opacity .3s ease; }
+.dice-layer.idle { opacity: .6; }
+.die-wrap { position: absolute; left: 50%; top: 75%; width: var(--ds); height: var(--ds); transform: translate(-50%, -50%); perspective: calc(var(--ds) * 9); }
+.die-shadow { position: absolute; left: 4%; right: 4%; bottom: -16%; height: 26%; border-radius: 50%; background: radial-gradient(closest-side, rgba(12, 34, 51, .38), rgba(12, 34, 51, 0)); }
+.die-lift { position: absolute; inset: 0; transform-style: preserve-3d; }
 .die { position: absolute; inset: 0; transform-style: preserve-3d; }
 .face {
   position: absolute; inset: 0; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); padding: 15%; gap: 4%;
@@ -684,13 +685,21 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 /* settled dice: only the face showing the roll reads at full strength */
 .die-wrap:not(.spin) .face:not(.front) { background: #e7eef3; border-color: #c3d1db; }
 .die-wrap:not(.spin) .face:not(.front) .pip.on { opacity: .22; }
-.die-wrap.rolling { animation: dieHop var(--roll, 620ms) cubic-bezier(.3, .6, .4, 1); }
-.die-wrap.rolling .die-shadow { animation: dieShadow var(--roll, 620ms) cubic-bezier(.3, .6, .4, 1); }
 .dice-note {
-  position: absolute; left: calc(50% + var(--c) * .14); top: 86.6%; z-index: 1;
-  font: 600 max(13px, calc(var(--c) * .032))/1 var(--font-d); text-transform: uppercase; letter-spacing: .05em; color: #0c2233; white-space: nowrap;
+  position: absolute; left: 50%; bottom: 3%; transform: translateX(-50%); z-index: 1; padding: 5px 12px 4px; border-radius: 999px;
+  font: 600 max(13px, calc(var(--c) * .03))/1 var(--font-d); text-transform: uppercase; letter-spacing: .05em; color: #0c2233; white-space: nowrap;
+  background: rgba(255, 255, 255, .88); box-shadow: 0 0 0 1.5px rgba(12, 34, 51, .18); opacity: 0; transition: opacity .2s ease;
 }
+.dice-note.show { opacity: 1; }
 .dice-note.dbl { color: #E4002B; }
+/* the overlay above the board centre: never tilted, so panels and cards stay readable */
+.board-wrap { position: relative; }
+.board-overlay {
+  --c: calc(var(--bs) * .74);
+  position: absolute; left: calc(var(--frame) + var(--bs) * .13); top: calc(var(--frame) + var(--bs) * .13);
+  width: calc(var(--bs) * .74); height: calc(var(--bs) * .74); z-index: 6; pointer-events: none;
+}
+.board-overlay .stage.on { pointer-events: auto; }
 /* centre stage: buy / auction / debt / trade review */
 .stage {
   position: absolute; inset: 0; z-index: 4; display: none; align-items: center; justify-content: center; padding: 3.5%;
@@ -804,6 +813,8 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .tok.moving { transition: left var(--step, 90ms) linear, top var(--step, 90ms) linear; z-index: 4; }
 .tok.snap { transition: none; }
 .tok.gone { display: none; }
+.tok-sh { position: absolute; left: 8%; right: 8%; bottom: -14%; height: 30%; border-radius: 50%; background: radial-gradient(closest-side, rgba(4, 20, 36, .42), rgba(4, 20, 36, 0)); }
+.tok-lift { position: absolute; inset: 0; }
 .tok-in {
   width: 100%; height: 100%; display: grid; place-items: center; border-radius: 50%; background: #fff;
   border: max(2.5px, calc(var(--tk) * .12)) solid var(--pc);
@@ -815,6 +826,33 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
   content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 2.5px solid var(--pc);
   animation: ring 1.6s ease-out infinite; pointer-events: none;
 }
+
+/* ------------------------------------------------------------------ 3D table view (the default; "Flat" turns it off) */
+:root { --tilt: 26deg; }
+.board { transition: transform .45s cubic-bezier(.3, .7, .3, 1); }
+html[data-view="table"] .board-wrap { perspective: calc(var(--bs) * 2.7); perspective-origin: 50% 40%; }
+html[data-view="table"] .board { transform: translateY(2%) scale(.9) rotateX(var(--tilt)); transform-style: preserve-3d; }
+html[data-view="table"] .board-grid,
+html[data-view="table"] .dice-layer,
+html[data-view="table"] .token-layer,
+html[data-view="table"] .tok,
+html[data-view="table"] .tok-lift,
+html[data-view="table"] .die-wrap { transform-style: preserve-3d; }
+html[data-view="table"] .dice-layer { transform: translateZ(1px); }
+html[data-view="table"] .token-layer { transform: translateZ(2px); }
+html[data-view="table"] .die-wrap { perspective: none; }
+html[data-view="table"] .die-shadow { left: 2%; right: 2%; top: 2%; bottom: 2%; height: auto; }
+/* tokens stand up off the table and face you */
+html[data-view="table"] .tok-in { transform-origin: 50% 100%; transform: translateY(-42%) rotateX(calc(-1 * var(--tilt))); box-shadow: 0 0 0 1.5px #0c2233; }
+html[data-view="table"] .tok-sh { left: 4%; right: 4%; top: 22%; bottom: 0; height: auto; }
+html[data-view="table"] .stage { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* table settings dialog */
+.ts-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line, rgba(12, 34, 51, .12)); }
+.ts-l { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ts-l span { font-size: 13px; color: var(--muted, #3f586a); }
+.ts-tip { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted, #3f586a); }
+.ts-tip .ico { width: 18px; height: 18px; flex: none; }
 
 /* ================================================================== SIDEBAR */
 .side {

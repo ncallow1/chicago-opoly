@@ -361,6 +361,10 @@
     if (pageHidden()) { A.botTimer = setTimeout(botStep, 1000); return; }      // don't race ahead in a background tab
     var pid = who(st), p = pid && playerOf(st, pid);
     if (!p || !p.isBot) return;
+    // let the dice land and the token finish hopping before a computer player moves again, then pause a beat
+    var view = ui('_debug');
+    if (view && (view.animating || view.queue > 0) && (A.botWaits || 0) < 200) { A.botWaits = (A.botWaits || 0) + 1; A.botTimer = setTimeout(botStep, 120); return; }
+    if (A.botWaits) { A.botWaits = 0; A.botTimer = setTimeout(botStep, onlyBotsLeft(st) ? 120 : 380); return; }
     var tkey = st.turn + '/' + (st.round || 0);
     if (tkey !== A.botKey) { A.botKey = tkey; A.botActs = 0; }
     A.botActs++;
