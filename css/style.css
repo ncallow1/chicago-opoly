@@ -985,7 +985,7 @@ html[data-view="table"] .board::after {
 .tower.rising .crane { opacity: 1; }
 .tower.topped .tower-in { animation: topped 1s ease; }
 @keyframes topped { 30% { filter: brightness(1.9) drop-shadow(0 0 6px #ffd54a); } }
-html[data-view="table"] .skyline { height: 17%; transform-origin: 50% 100%; transform: rotateX(-62deg); }
+html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; transform: rotateX(-58deg); }
 
 /* table settings dialog */
 .ts-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line, rgba(12, 34, 51, .12)); }

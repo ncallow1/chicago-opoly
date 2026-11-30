@@ -1665,10 +1665,15 @@
       cols.forEach(function (c) { dots.appendChild(h('i', { style: { background: c } })); });
     }
   }
-  // what changed hands this turn: bought outright or won at auction. Cleared when the turn passes.
+  // what each player bought on their latest turn (outright or at auction). A player's stamps stay up while the
+  // others play, so you can see what everyone picked up, and clear when that player's next turn starts.
   function trackBuys(st, prev, fresh) {
     var cur = curPlayer(st), key = cur ? cur.id + ':' + (st.round || 0) + ':' + st.turn : '';
-    if (!G.justBought || G.jbKey !== key) { G.jbKey = key; G.justBought = {}; }
+    if (!G.justBought) G.justBought = {};
+    if (G.jbKey !== key) {
+      G.jbKey = key;
+      Object.keys(G.justBought).forEach(function (i) { if (!cur || G.justBought[i] === cur.id) delete G.justBought[i]; });
+    }
     if (fresh || !prev || !(st.seq > prev.seq)) return;
     (st.events || []).forEach(function (ev) {
       if (!ev) return;
@@ -1793,7 +1798,7 @@
   function cityProgress(st) {
     var own = DATA.OWNABLE || [], sold = 0, houses = 0;
     own.forEach(function (i) { var pr = propOf(st, i); if (pr.owner) sold++; houses += pr.houses || 0; });
-    var p = 0.45 * (own.length ? sold / own.length : 0) + 0.35 * Math.min(1, houses / 60) + 0.2 * Math.min(1, Math.max(0, (st.round || 1) - 1) / 20);
+    var p = 0.1 + 0.4 * (own.length ? sold / own.length : 0) + 0.35 * Math.min(1, houses / 60) + 0.2 * Math.min(1, Math.max(0, (st.round || 1) - 1) / 20);
     if (st.phase === 'gameOver') p = Math.max(p, 1);
     return { p: Math.min(1, p), lights: houses ? Math.min(3, 1 + Math.floor(Math.min(1, houses / 45) * 3)) : 0 };
   }
