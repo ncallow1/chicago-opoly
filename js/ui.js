@@ -524,70 +524,15 @@
       } catch (e) { /* sound must never break the game */ }
     }
 
-    // ---- background music: a mellow swing loop (walking bass, soft keys, brushed ride, a little vibraphone),
-    // synthesized and scheduled a moment ahead. It plays only on the game screen, only while sound is on, and
-    // has its own on/off in Table settings (wct.music).
-    var mus = { on: store.get('wct.music') !== false, want: false, timer: null, next: 0, n: 0, bus: null };
-    var BEAT = 60 / 100;
-    var PROG = [
-      { c: [57, 60, 64, 67], b: [41, 45, 48, 49] }, { c: [53, 57, 60, 64], b: [38, 41, 45, 44] },
-      { c: [58, 62, 65, 69], b: [43, 46, 50, 47] }, { c: [58, 62, 64, 69], b: [48, 46, 43, 40] },
-      { c: [57, 60, 64, 67], b: [41, 45, 48, 44] }, { c: [55, 60, 64, 67], b: [45, 48, 47, 46] },
-      { c: [57, 62, 65, 69], b: [46, 50, 48, 47] }, { c: [58, 62, 64, 69], b: [48, 46, 43, 40] }
-    ];
-    function mtof(m) { return 440 * Math.pow(2, (m - 69) / 12); }
-    function keys(t, notes, d, v) { notes.forEach(function (m) { var f = mtof(m); tone('sine', f, t, 0.012, d, 0.03 * v, 0, mus.bus); tone('sine', f * 2, t, 0.005, d * 0.35, 0.007 * v, 0, mus.bus); }); }
-    function vibe(t, m) { var f = mtof(m); tone('sine', f, t, 0.004, 0.7, 0.042, 0, mus.bus); tone('sine', f * 4, t, 0.002, 0.18, 0.008, 0, mus.bus); }
-    function beat(t, n) {
-      var bar = Math.floor(n / 4) % PROG.length, b = n % 4, ch = PROG[bar], sw = BEAT * 2 / 3;
-      tone('triangle', mtof(ch.b[b]), t, 0.012, BEAT * 0.82, 0.15, 0, mus.bus);           // walking bass
-      tone('sine', mtof(ch.b[b]) / 2, t, 0.012, BEAT * 0.6, 0.05, 0, mus.bus);
-      noise(t, 0.09, b % 2 ? 0.03 : 0.022, 'highpass', 7200, 0.7, mus.bus);                  // ride
-      if (b % 2) noise(t + sw, 0.06, 0.016, 'highpass', 7600, 0.7, mus.bus);
-      if (b === 0 || b === 2) tone('sine', 88, t, 0.003, 0.16, 0.09, 46, mus.bus);           // soft kick
-      if (b === 0) keys(t, ch.c, 0.9, 1);                                                     // comping
-      if (b === 1 && bar % 2 === 0) keys(t + sw, ch.c, 0.45, 0.8);
-      if (b === 2 && bar % 2 === 1) keys(t + sw, ch.c, 0.5, 0.85);
-      if (Math.random() < 0.42) vibe(t + (Math.random() < 0.5 ? 0 : sw), ch.c[Math.floor(Math.random() * 4)] + (Math.random() < 0.3 ? 24 : 12));
-    }
-    function musicLive() { return mus.on && mus.want && live(); }
-    function tick() {
-      if (!musicLive()) return;
-      try {
-        if (!mus.bus) {
-          mus.bus = ac.createGain(); mus.bus.connect(out);
-          mus.bus.gain.setValueAtTime(0.0001, ac.currentTime);
-          mus.bus.gain.exponentialRampToValueAtTime(0.62, ac.currentTime + 2.5);
-          mus.next = ac.currentTime + 0.15; mus.n = 0;
-        }
-        if (mus.next < ac.currentTime - 0.05) mus.next = ac.currentTime + 0.08;        // the tab slept: don't catch up
-        while (mus.next < ac.currentTime + 0.45) { beat(mus.next, mus.n); mus.next += BEAT; mus.n++; }
-      } catch (e) { /* ignore */ }
-    }
-    function syncMusic() {
-      var run = mus.on && mus.want && !muted && !!AC();
-      if (run && !mus.timer) { mus.timer = setInterval(tick, 120); tick(); }
-      if (!run && mus.timer) {
-        clearInterval(mus.timer); mus.timer = null;
-        if (mus.bus) {
-          var bus = mus.bus; mus.bus = null;
-          try { bus.gain.cancelScheduledValues(ac.currentTime); bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), ac.currentTime); bus.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.6); setTimeout(function () { try { bus.disconnect(); } catch (e) { /* ignore */ } }, 900); } catch (e) { /* ignore */ }
-        }
-      }
-    }
     function setMuted(m) {
       muted = !!m;
       store.set('wct.mute', muted);
       try {
         if (!muted) { unlock(); setTimeout(function () { play('blip'); }, 40); }
-        syncMusic();
         if (muted && ac && ac.suspend) { var pr = ac.suspend(); if (pr && pr.catch) pr.catch(function () { /* ignore */ }); }
       } catch (e) { /* ignore */ }
     }
-    function setMusic(on) { mus.on = !!on; store.set('wct.music', mus.on); if (mus.on) unlock(); syncMusic(); }
-    function wantMusic(w) { mus.want = !!w; syncMusic(); }
-    return { unlock: unlock, play: play, setMuted: setMuted, muted: function () { return muted; }, supported: function () { return !!AC(); },
-      setMusic: setMusic, musicOn: function () { return mus.on; }, wantMusic: wantMusic };
+    return { unlock: unlock, play: play, setMuted: setMuted, muted: function () { return muted; }, supported: function () { return !!AC(); } };
   })();
   function muteButton(extra) {
     var b = h('button', { class: 'btn icon ghost mute-btn' + (extra ? ' ' + extra : ''), type: 'button',
@@ -1428,8 +1373,6 @@
         segmented([{ v: 'relaxed', t: 'Relaxed' }, { v: 'normal', t: 'Normal' }, { v: 'fast', t: 'Fast' }], paceName(), function (v) { store.set('wct.pace', v); m.refresh(); }, 'Pace')));
       body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Table talk' }), h('span', { text: 'Computer players chat as they play. Messages from people always show.' })),
         segmented([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], talkOn() ? 'on' : 'off', function (v) { store.set('wct.talk', v); if (v === 'off') hushTalk(); m.refresh(); }, 'Table talk')));
-      body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Music' }), h('span', { text: SFX.muted() ? 'Background music. Sound is muted, so it stays quiet until you unmute.' : 'Background music while you play.' })),
-        segmented([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], SFX.musicOn() ? 'on' : 'off', function (v) { SFX.setMusic(v === 'on'); m.refresh(); }, 'Music')));
       body.appendChild(h('p', { class: 'ts-tip' }, icon('dice'), h('span', { text: 'Flick the dice across the board with your mouse, or hold Roll dice (or Space) to shake them, then let go to throw.' })));
     }, actions: [{ label: 'Done', cls: 'primary', close: true }] });
   }
@@ -3722,7 +3665,6 @@
     G.cashWait = {};
   }
   function leaveGameScreen() {
-    SFX.wantMusic(false);
     endShake(false);
     G.queue = []; G.state = null; G.gameKey = null; G.animating = false;
     resetGameCaches();
@@ -3730,7 +3672,6 @@
   }
   function enterGame(st) {
     resetGameCaches();
-    SFX.wantMusic(true);
     var scr = h('section', { class: 'screen game-screen' });
     var board = buildBoard();
     var side = buildSidebar();
