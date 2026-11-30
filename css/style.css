@@ -1090,6 +1090,8 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 .pr-top { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; }
 /* names always show in full: a long name wraps, and the tags drop under it */
 .pr-nm { font: 600 15px/1.2 var(--font-b); flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: break-word; }
+.pr-nm.long { font-size: 13.5px; }
+.pr-nm.xlong { font-size: 12px; letter-spacing: -.01em; }
 .pr-tags { display: flex; align-items: center; gap: 4px; flex: none; }
 .pr-tags .tag { padding: 1px 6px; }
 .pr-tags .tag.bot { padding: 1px 4px; }

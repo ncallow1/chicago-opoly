@@ -2329,6 +2329,9 @@
       r.el.setAttribute('aria-label', p.name + ', ' + money(p.cash) + (p.bankrupt ? ', bankrupt' : '') + (p.inJail ? ', in jail' : '') + '. Show portfolio.');
       if (r.disc.getAttribute('data-k') !== p.token + p.color) { clear(r.disc); r.disc.appendChild(tokenDisc(p.token, p.color, 'md')); r.disc.setAttribute('data-k', p.token + p.color); }
       r.name.textContent = p.name;
+      var nmWord = String(p.name || '').split(/\s+/).reduce(function (m, w) { return Math.max(m, w.length); }, 0);
+      r.name.classList.toggle('long', nmWord >= 10 && nmWord < 13);
+      r.name.classList.toggle('xlong', nmWord >= 13);
       r.name.style.color = '';
       clear(r.tags);
       if (G.ctx && G.ctx.mode !== 'local' && isCtl(p.id)) r.tags.appendChild(h('span', { class: 'tag you', text: 'You' }));
