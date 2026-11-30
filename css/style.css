@@ -692,6 +692,7 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 }
 .dice-note.show { opacity: 1; }
 .dice-note.dbl { color: #E4002B; }
+html[data-view=table] .dice-note { bottom: 8%; }
 /* the overlay above the board centre: never tilted, so panels and cards stay readable */
 .board-wrap { position: relative; }
 .board-overlay {
