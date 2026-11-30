@@ -792,7 +792,7 @@ test('Trade: who may offer what, and when', () => {
   T({ to: 'p2', give: { props: [3] } }, /Ann doesn't own Pilsen/);
   T({ to: 'p2', get: { props: [1] } }, /Ben doesn't own Little Village/);
   T({ to: 'p2', give: { cash: 1501 } }, /Ann has only \$1,500 to offer/);
-  T({ to: 'p2', get: { cash: 101 } }, /Ben has only \$100/);
+  T({ to: 'p2', get: { cash: 101 } }, /Ben doesn't have that much cash/);
   T({ to: 'p2', give: { jailCards: 1 } }, /Ann doesn't have 1 Get Out of Jail Free card/);
   T({ to: 'p2', give: { cash: -5 } }, /non-negative/);
   T({ to: 'p2', give: { cash: 2.5 } }, /whole/);

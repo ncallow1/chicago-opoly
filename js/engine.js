@@ -380,7 +380,7 @@
     }
     var fc = cashOf(from), tc = cashOf(to);
     if (g.cash > fc) return from.name + ' has only ' + money(fc) + ' to offer.';
-    if (t.cash > tc) return to.name + ' has only ' + money(tc) + '.';
+    if (t.cash > tc) return to.name + " doesn't have that much cash.";
     if (g.jailCards > (from.jailCards || []).length) return from.name + " doesn't have " + plural(g.jailCards, 'Get Out of Jail Free card') + '.';
     if (t.jailCards > (to.jailCards || []).length) return to.name + " doesn't have " + plural(t.jailCards, 'Get Out of Jail Free card') + '.';
     var fees = feesFor(s, o);

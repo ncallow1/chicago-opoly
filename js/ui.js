@@ -598,6 +598,31 @@
     if (legalMemo) { if (!box) { box = {}; legalMemo.set(st, box); } box[pid] = r; }
     return r;
   }
+  // Other players' money shows as a rough band; your own stays exact. In a shared-screen game the exact
+  // figure follows whichever person is playing right now.
+  function exactFor(st, pid) {
+    if (!st || st.phase === 'gameOver') return true;
+    if (!isCtl(pid)) return false;
+    if (humansHere() <= 1 || (G.ctx && G.ctx.mode !== 'local')) return true;
+    var a = mustAct(st), cur = curPlayer(st);
+    var who = isCtl(a) ? a : (cur && isCtl(cur.id)) ? cur.id : G.lastHuman || null;
+    if (who) G.lastHuman = who;
+    return who === pid;
+  }
+  function roughCash(n) {
+    n = Math.round(+n || 0);
+    if (n < 0) return 'In debt';
+    var cuts = [5000, 3000, 2000, 1500, 1000, 750, 500, 250, 100];
+    for (var i = 0; i < cuts.length; i++) if (n >= cuts[i]) return (cuts[i] >= 1000 ? '$' + (cuts[i] / 1000) + 'K' : '$' + cuts[i]) + '+';
+    return 'Under $100';
+  }
+  function roughWorth(n) {
+    n = Math.round(+n || 0);
+    var step = n >= 2000 ? 500 : n >= 500 ? 250 : 100, r = Math.round(n / step) * step;
+    return '~' + (r >= 1000 ? '$' + (r / 1000).toFixed(r % 1000 ? 1 : 0).replace(/\.0$/, '') + 'K' : '$' + r);
+  }
+  function cashTxt(st, p) { return exactFor(st, p.id) ? money(p.cash) : roughCash(p.cash); }
+  function worthTxt(st, p) { var w = netWorth(st, p.id); return exactFor(st, p.id) ? money(w) : roughWorth(w); }
   function netWorth(st, pid) {
     var r = ecall('netWorth', [st, pid], null);
     if (typeof r === 'number') return r;
@@ -635,6 +660,8 @@
     G.tip = h('div', { class: 'tip', 'aria-hidden': 'true' });
     [G.connBanner, G.modalRoot, G.toastBox, G.tip].forEach(function (n) { doc.body.appendChild(n); });
     doc.addEventListener('keydown', onKey);
+    doc.addEventListener('keydown', walkKey, true);
+    doc.addEventListener('click', walkClick, true);
     doc.addEventListener('keyup', function (e) { if (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') { if (G.shake && G.shake.src === 'key') e.preventDefault(); throwHeld('key'); } });
     doc.addEventListener('pointerup', function () { throwHeld('pointer'); }, true);
     doc.addEventListener('pointercancel', function () { throwHeld('pointer'); }, true);
@@ -1142,7 +1169,7 @@
           grid.appendChild(h('div', { class: 'howto-item' }, h('span', { class: 'howto-n', text: String(i + 1) }), h('div', null, h('h3', { text: it[0] }), h('p', { text: it[1] }))));
         });
         body.appendChild(grid);
-        var keys = [['Space / Enter', 'Roll (hold to shake), or end your turn'], ['V', 'Switch between the 3D table and the flat board'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
+        var keys = [['Space / Enter', 'Roll (hold to shake), or end your turn'], ['WASD / Arrows', 'After your roll, step your token along the board'], ['V', 'Switch between the 3D table and the flat board'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
         var kt = h('div', { class: 'keys' }, h('h3', null, icon('keyboard'), 'Keyboard'));
         keys.forEach(function (k) { kt.appendChild(h('div', { class: 'key-row' }, h('kbd', { text: k[0] }), h('span', { text: k[1] }))); });
         body.appendChild(kt);
@@ -1340,6 +1367,8 @@
     o.appendChild(G.el.diceNote);
     G.el.flickHint = h('div', { class: 'flick-hint', 'aria-hidden': 'true' }, h('span', { class: 'fh-hand' }), h('span', { text: 'Flick the board to roll' }));
     o.appendChild(G.el.flickHint);
+    G.el.walkHint = h('div', { class: 'walk-hint', 'aria-live': 'polite' });
+    o.appendChild(G.el.walkHint);
     G.el.stage = h('div', { class: 'stage' });
     o.appendChild(G.el.stage);
     G.el.cardLayer = h('div', { class: 'card-layer' });
@@ -1979,6 +2008,7 @@
     }
     var dir = ev.path === 'back' ? -1 : 1;
     var steps = dir > 0 ? (ev.to - tp.idx + 40) % 40 : (tp.idx - ev.to + 40) % 40;
+    if (ev.manual && steps > 0) return walkManual(ev, st, el, tp, dir, steps, K);
     var stepMs = Math.round((mode === 'fast' ? 70 : 165) * K);
     el.style.setProperty('--step', stepMs + 'ms');
     el.classList.add('moving');
@@ -1999,6 +2029,124 @@
       }
       step();
     });
+  }
+
+  // ---------------------------------------------------------------- walking your own token
+  // After a human player's dice roll on this device, the token waits for them: each press of the arrow key or
+  // WASD key that points along the board takes one hop, until it reaches the space the dice gave.
+  var WALK_KEYS = { ArrowUp: 'u', ArrowDown: 'd', ArrowLeft: 'l', ArrowRight: 'r', w: 'u', s: 'd', a: 'l', d: 'r', W: 'u', S: 'd', A: 'l', D: 'r' };
+  var WALK_ARROW = { u: '↑', d: '↓', l: '←', r: '→' };
+  var WALK_LETTER = { u: 'W', d: 'S', l: 'A', r: 'D' };
+  function walkCentre(i) {
+    var sp = G.el.spaces && G.el.spaces[i];
+    if (!sp) return null;
+    var b = sp.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }
+  function walkDirAt(i, dir) {                 // the way the next hop goes on screen, so tilted views still read right
+    var a = walkCentre(i), b = walkCentre((i + dir + 40) % 40);
+    if (!a || !b) return 'r';
+    var dx = b.x - a.x, dy = b.y - a.y;
+    return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'r' : 'l') : (dy > 0 ? 'd' : 'u');
+  }
+  function walkMark(w) {
+    if (!G.el.spaces) return;
+    G.el.spaces.forEach(function (sp) { sp.classList.remove('walk-next'); sp.classList.remove('walk-dest'); });
+    if (!w || w.done) return;
+    var nx = (w.tp.idx + w.dir + 40) % 40;
+    if (G.el.spaces[nx]) G.el.spaces[nx].classList.add('walk-next');
+    if (G.el.spaces[w.to]) G.el.spaces[w.to].classList.add('walk-dest');
+  }
+  function walkHint(w) {
+    var hint = G.el.walkHint;
+    if (!hint) return;
+    if (!w || w.done) { hint.classList.remove('show'); return; }
+    var d = walkDirAt(w.tp.idx, w.dir), left = w.steps - w.n;
+    clear(hint);
+    hint.appendChild(h('span', { class: 'wh-key', text: WALK_ARROW[d] }));
+    hint.appendChild(h('span', { class: 'wh-or', text: 'or' }));
+    hint.appendChild(h('span', { class: 'wh-key', text: WALK_LETTER[d] }));
+    hint.appendChild(h('span', { text: left === 1 ? '1 space to go' : left + ' spaces to go' }));
+    hint.classList.add('show');
+  }
+  function walkManual(ev, st, el, tp, dir, steps, K) {
+    var stepMs = Math.round(150 * Math.max(0.6, K));
+    el.style.setProperty('--step', stepMs + 'ms');
+    el.classList.add('moving');
+    tp.jailed = false;
+    return new Promise(function (resolve) {
+      var w = { pid: ev.pid, el: el, tp: tp, to: ev.to, dir: dir, steps: steps, n: 0, st: st, stepMs: stepMs, busyTill: 0, done: false };
+      w.finish = function () {
+        if (w.done) return;
+        w.done = true;
+        G.walk = null;
+        G.walkCool = Date.now() + 600;           // a press or two too many must not reach Buy or Auction
+        if (G.walkGuard) { clearInterval(G.walkGuard); G.walkGuard = null; }
+        walkMark(null); walkHint(null);
+        el.classList.remove('moving'); placeTokens(st);
+        land(el, Math.round(240 * Math.max(0.6, K))); SFX.play('land'); spaceFx(ev.to, 'fx-land', 800);
+        setTimeout(resolve, Math.round(120 * K));
+      };
+      w.abort = function () {                    // the game screen is going away: let the render queue move on
+        if (w.done) return;
+        w.done = true; G.walk = null;
+        if (G.walkGuard) { clearInterval(G.walkGuard); G.walkGuard = null; }
+        resolve();
+      };
+      w.hop = function () {
+        if (w.done) return;
+        w.n++;
+        tp.idx = (tp.idx + dir + 40) % 40;
+        markOccupied(st);
+        var xy = tokenXY(tp.idx, 0, 1, false);
+        el.style.left = xy.x.toFixed(3) + '%';
+        el.style.top = xy.y.toFixed(3) + '%';
+        hop(el, stepMs, w.n === steps);
+        SFX.play('hop', Math.round(stepMs * 0.85), seatOf(st, ev.pid));
+        w.busyTill = Date.now() + Math.round(stepMs * 0.55);
+        if (w.n >= steps) { setTimeout(w.finish, Math.round(stepMs * 0.9)); walkMark(null); walkHint(null); return; }
+        walkMark(w); walkHint(w);
+      };
+      w.bump = function () {                     // a key that points the wrong way: a little shake, no move
+        var lift = el.querySelector('.tok-lift');
+        if (lift && lift.animate && !reduced()) {
+          try { lift.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-3px)' }, { transform: 'translateX(3px)' }, { transform: 'translateX(0)' }], { duration: 220 }); } catch (e) { /* ignore */ }
+        }
+        if (G.el.walkHint) { G.el.walkHint.classList.remove('nudge'); void G.el.walkHint.offsetWidth; G.el.walkHint.classList.add('nudge'); }
+      };
+      G.walk = w;
+      walkMark(w); walkHint(w);
+      // if the game moves on without us (an online turn timer, a reconnect), finish the walk on our own
+      G.walkGuard = setInterval(function () {
+        if (G.walk !== w) { clearInterval(G.walkGuard); G.walkGuard = null; return; }
+        if (G.screen !== 'game' || G.queue.length > 2) { while (!w.done && w.n < w.steps) { w.n++; tp.idx = (tp.idx + dir + 40) % 40; } placeTokens(st); w.finish(); }
+      }, 500);
+    });
+  }
+  function walkKey(e) {
+    var d = WALK_KEYS[e.key];
+    if (!d) return;
+    var t = e.target, tag = t && t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable) || e.ctrlKey || e.metaKey || e.altKey) return;
+    var w = G.walk;
+    if (!w) {
+      if (G.walkCool && Date.now() < G.walkCool && G.screen === 'game') { e.preventDefault(); e.stopPropagation(); }
+      return;
+    }
+    if (G.modals.length) return;
+    e.preventDefault(); e.stopPropagation();
+    if (Date.now() < w.busyTill) return;
+    if (d === walkDirAt(w.tp.idx, w.dir)) w.hop(); else w.bump();
+  }
+  function walkClick(e) {                       // a click on the glowing next space takes the hop too
+    var w = G.walk;
+    if (!w || G.modals.length) return;
+    var sp = e.target && e.target.closest && e.target.closest('.sp');
+    if (!sp || !G.el.spaces) return;
+    var i = G.el.spaces.indexOf(sp);
+    if (i < 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (i === (w.tp.idx + w.dir + 40) % 40 && Date.now() >= w.busyTill) w.hop(); else w.bump();
   }
 
   // ================================================================== SIDEBAR
@@ -2320,13 +2468,13 @@
         list.appendChild(r.el);
         G.prow[p.id] = r;
         G.cashShown[p.id] = p.cash;
-        r.cash.textContent = money(p.cash);
+        r.cash.textContent = cashTxt(st, p);
       }
       r.el.style.setProperty('--pc', safeColor(p.color));
       r.el.classList.toggle('cur', !!(cur && cur.id === p.id && st.phase !== 'gameOver'));
       r.el.classList.toggle('acting', actor === p.id && st.phase !== 'gameOver');
       r.el.classList.toggle('bk', !!p.bankrupt);
-      r.el.setAttribute('aria-label', p.name + ', ' + money(p.cash) + (p.bankrupt ? ', bankrupt' : '') + (p.inJail ? ', in jail' : '') + '. Show portfolio.');
+      r.el.setAttribute('aria-label', p.name + ', ' + (exactFor(st, p.id) ? money(p.cash) : 'about ' + roughCash(p.cash)) + (p.bankrupt ? ', bankrupt' : '') + (p.inJail ? ', in jail' : '') + '. Show portfolio.');
       if (r.disc.getAttribute('data-k') !== p.token + p.color) { clear(r.disc); r.disc.appendChild(tokenDisc(p.token, p.color, 'md')); r.disc.setAttribute('data-k', p.token + p.color); }
       r.name.textContent = p.name;
       var nmWord = String(p.name || '').split(/\s+/).reduce(function (m, w) { return Math.max(m, w.length); }, 0);
@@ -2360,8 +2508,9 @@
         r.chips.appendChild(grp);
       });
       if (!mine.length && !p.bankrupt) r.chips.appendChild(h('span', { class: 'pr-none', text: 'No property yet' }));
-      r.nw.textContent = p.bankrupt ? 'Out' : 'Worth ' + money(netWorth(st, p.id));
-      countCash(p.id, p.cash, r.cash);
+      r.nw.textContent = p.bankrupt ? 'Out' : 'Worth ' + worthTxt(st, p);
+      r.cash.classList.toggle('rough', !exactFor(st, p.id));
+      countCash(p.id, p.cash, r.cash, exactFor(st, p.id) ? null : roughCash);
     });
     renderBubbles();
   }
@@ -2391,25 +2540,25 @@
     if (G.bubbleTimer) clearTimeout(G.bubbleTimer);
     G.bubbleTimer = next < Infinity ? setTimeout(function () { guard('bubbles', renderBubbles); }, next + 60) : null;
   }
-  function countCash(pid, to, el) {
+  function countCash(pid, to, el, rough) {
     var from = G.cashShown[pid];
     if (from === undefined) from = to;
-    if (from === to) { el.textContent = money(to); return; }
+    if (from === to) { if (!(G.cashAnim && G.cashAnim[pid])) el.textContent = rough ? rough(to) : money(to); return; }
     G.cashShown[pid] = to;
     var row = el.closest('.prow');
     if (row) {
       var d = to - from;
       setTimeout(function () {
         row.classList.remove('up', 'down'); void row.offsetWidth; row.classList.add(d > 0 ? 'up' : 'down');
-        var chip = h('span', { class: 'delta ' + (d > 0 ? 'up' : 'down'), text: (d > 0 ? '+' : '−') + money(Math.abs(d)) });
-        if (el.parentNode) el.parentNode.appendChild(chip);
-        setTimeout(function () { if (chip.parentNode) chip.parentNode.removeChild(chip); }, 1500);
+        var chip = rough ? null : h('span', { class: 'delta ' + (d > 0 ? 'up' : 'down'), text: (d > 0 ? '+' : '−') + money(Math.abs(d)) });
+        if (chip && el.parentNode) el.parentNode.appendChild(chip);
+        setTimeout(function () { if (chip && chip.parentNode) chip.parentNode.removeChild(chip); }, 1500);
       }, G.cashLag || 0);
     }
-    if (reduced()) { el.textContent = money(to); return; }
-    if (G.cashAnim[pid]) cancelAnimationFrame(G.cashAnim[pid]);
+    if (G.cashAnim[pid]) { cancelAnimationFrame(G.cashAnim[pid]); G.cashAnim[pid] = null; }
     if (!G.cashWait) G.cashWait = {};
     if (G.cashWait[pid]) { clearTimeout(G.cashWait[pid]); G.cashWait[pid] = null; }
+    if (rough || reduced()) { el.textContent = rough ? rough(to) : money(to); return; }
     var lag = G.cashLag || 0, t0, dur = 650;
     function frame(t) {
       if (t0 === undefined) t0 = t;
@@ -3104,8 +3253,8 @@
         var st = G.state, p = playerOf(st, pid); if (!p) return;
         body.appendChild(h('div', { class: 'pf-head', style: { '--pc': safeColor(p.color) } }, tokenDisc(p.token, p.color, 'xl'),
           h('div', { class: 'pf-stats' },
-            h('div', null, h('span', { class: 'mini-h', text: 'Cash' }), h('b', { text: money(p.cash) })),
-            h('div', null, h('span', { class: 'mini-h', text: 'Net worth' }), h('b', { text: money(netWorth(st, pid)) })),
+            h('div', null, h('span', { class: 'mini-h', text: 'Cash' }), h('b', { text: cashTxt(st, p) })),
+            h('div', null, h('span', { class: 'mini-h', text: 'Net worth' }), h('b', { text: worthTxt(st, p) })),
             h('div', null, h('span', { class: 'mini-h', text: 'Jail cards' }), h('b', { text: String((p.jailCards || []).length) }))),
           h('div', { class: 'pf-flags' }, p.isBot ? h('span', { class: 'tag bot' }, icon('bot'), 'Computer') : null, p.inJail ? h('span', { class: 'tag jail' }, icon('bars'), 'In jail') : null, p.bankrupt ? h('span', { class: 'tag bk', text: 'Bankrupt' }) : null)));
         var mine = propsOf(st, pid);
@@ -3216,10 +3365,11 @@
         h('span', { class: 'tp-s', text: why ? why : pr.mortgaged ? 'mortgaged' : money(s.price) })));
     });
     col.appendChild(list);
-    var cashIn = h('input', { class: 'input', type: 'number', min: '0', max: String(Math.max(0, p.cash)), step: '10', value: String(side.cash || 0), 'aria-label': title + ': cash', 'data-fk': 'cash-' + key,
-      onchange: function (e) { var v = Math.max(0, Math.min(p.cash, Math.floor(+e.target.value || 0))); side.cash = v; m.refresh(); },
+    var exact = exactFor(st, p.id);
+    var cashIn = h('input', { class: 'input', type: 'number', min: '0', max: exact ? String(Math.max(0, p.cash)) : null, step: '10', value: String(side.cash || 0), 'aria-label': title + ': cash', 'data-fk': 'cash-' + key,
+      onchange: function (e) { var v = Math.max(0, Math.floor(+e.target.value || 0)); if (exact) v = Math.min(p.cash, v); side.cash = v; m.refresh(); },
       onkeydown: function (e) { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } } });
-    col.appendChild(h('label', { class: 'tcash' }, h('span', { text: 'Cash' }), h('span', { class: 'tcash-in' }, h('span', { class: 'cur', text: '$' }), cashIn), h('span', { class: 'tcash-max', text: 'of ' + money(p.cash) })));
+    col.appendChild(h('label', { class: 'tcash' }, h('span', { text: 'Cash' }), h('span', { class: 'tcash-in' }, h('span', { class: 'cur', text: '$' }), cashIn), h('span', { class: 'tcash-max', text: exact ? 'of ' + money(p.cash) : 'has ' + roughCash(p.cash) })));
     var jc = (p.jailCards || []).length;
     if (jc) {
       var jIn = h('input', { type: 'checkbox', id: 'tj-' + key, checked: side.jailCards > 0, 'data-fk': 'tj-' + key, onchange: function (e) { side.jailCards = e.target.checked ? 1 : 0; m.refresh(); } });
@@ -3349,9 +3499,11 @@
         el.appendChild(h('div', { class: 'kicker warn' }, icon('warn'), h('span', { text: 'Money owed' })));
         el.appendChild(h('div', { class: 'debt-big' }, h('b', { text: money(d.amount) }), h('span', { text: ' to ' + creditorName(st, d) })));
         if (d.reason) el.appendChild(h('p', { class: 'debt-why', text: String(d.reason) }));
-        el.appendChild(h('div', { class: 'debt-meter' }, h('span', { class: 'mini-h', text: 'Cash ' + money(p.cash) }),
-          h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: Math.min(100, Math.round(p.cash / Math.max(1, d.amount) * 100)) + '%' } })),
-          h('span', { class: 'mini-h ' + (short ? 'bad' : 'good'), text: short ? money(short) + ' short' : 'Enough to pay' })));
+        if (exactFor(st, p.id)) {
+          el.appendChild(h('div', { class: 'debt-meter' }, h('span', { class: 'mini-h', text: 'Cash ' + money(p.cash) }),
+            h('span', { class: 'bar' }, h('span', { class: 'fill', style: { width: Math.min(100, Math.round(p.cash / Math.max(1, d.amount) * 100)) + '%' } })),
+            h('span', { class: 'mini-h ' + (short ? 'bad' : 'good'), text: short ? money(short) + ' short' : 'Enough to pay' })));
+        } else el.appendChild(h('p', { class: 'debt-why', text: short ? p.name + ' is short and needs to raise cash.' : p.name + ' has enough to pay.' }));
         el.appendChild(whoLine(st, d.pid, short ? 'raise the cash' : 'settle up'));
         if (!ctl) return;
         var L = legal(st, d.pid);
@@ -3626,9 +3778,9 @@
       else if (L.indexOf('endTurn') >= 0) act(actor, { type: 'endTurn' });
       else handled = false;
     } else if (k === 'b' || k === 'B') {
-      if (L.indexOf('buy') >= 0 && !G.busy && !G.animating) act(actor, { type: 'buy' }); else handled = false;
+      if (L.indexOf('buy') >= 0 && !G.busy && !G.animating && !e.repeat) act(actor, { type: 'buy' }); else handled = false;
     } else if (k === 'a' || k === 'A') {
-      if (L.indexOf('auction') >= 0 && !G.busy && !G.animating) act(actor, { type: 'auction' }); else handled = false;
+      if (L.indexOf('auction') >= 0 && !G.busy && !G.animating && !e.repeat) act(actor, { type: 'auction' }); else handled = false;
     } else if (k === 'v' || k === 'V') {
       setView(isTable() ? 'flat' : 'table');
       toast(isTable() ? '3D table view' : 'Flat board view', 'info');
@@ -3663,6 +3815,8 @@
     if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
     G.dismissCard = null; G.cardPid = null;
     G.el.timer = G.el.timerTxt = null;
+    if (G.walk && G.walk.abort) G.walk.abort();
+    G.walk = null; G.walkCool = 0;
     hushTalk(); G.flick = null; G.flickActor = null; G.incoming = {}; G.justBought = {}; G.jbKey = null; G.liveRender = false;
     if (G.cashWait) Object.keys(G.cashWait).forEach(function (k) { clearTimeout(G.cashWait[k]); });
     G.cashWait = {};
@@ -3818,6 +3972,10 @@
     G.animating = true;
     refreshDisabled();
     guard('tokens', function () { ensureTokens(st); });
+    anim.forEach(function (ev, k) {             // a human's own dice move on this device is walked by hand
+      var pv = anim[k - 1], p = ev.type === 'move' ? playerOf(st, ev.pid) : null;
+      if (p && !p.isBot && isCtl(ev.pid) && ev.path !== 'jump' && ev.path !== 'back' && pv && pv.type === 'dice' && pv.pid === ev.pid) ev.manual = true;
+    });
     var chain = Promise.resolve();
     anim.forEach(function (ev) {
       chain = chain.then(function () {

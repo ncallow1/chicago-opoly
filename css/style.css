@@ -749,6 +749,23 @@ html[data-view=table] .dice-note { bottom: 8%; }
 .flick-hint.show .fh-hand::before { animation: flickDot 1.5s ease-in-out infinite; }
 @keyframes flickDot { 0%, 15% { transform: translate(-5px, 4px); opacity: 0; } 30% { opacity: 1; } 70% { transform: translate(7px, -6px); opacity: 1; } 100% { transform: translate(12px, -10px); opacity: 0; } }
 html[data-view=table] .flick-hint { bottom: 18%; }
+/* walking your own token: the key to press, the next space and where the dice said to go */
+.walk-hint {
+  position: absolute; left: 50%; bottom: 15%; transform: translate(-50%, 6px); z-index: 2; display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px 6px 8px; border-radius: 999px; background: #0c2233; color: #fff; white-space: nowrap; pointer-events: none;
+  font: 600 max(13px, calc(var(--c) * .026))/1 var(--font-d); text-transform: uppercase; letter-spacing: .05em;
+  box-shadow: 0 6px 18px -6px rgba(4, 20, 36, .55); opacity: 0; transition: opacity .2s ease, transform .2s ease;
+}
+.walk-hint.show { opacity: 1; transform: translate(-50%, 0); }
+.walk-hint.nudge { animation: walkNudge .3s ease; }
+@keyframes walkNudge { 25% { transform: translate(calc(-50% - 5px), 0); } 75% { transform: translate(calc(-50% + 5px), 0); } }
+.wh-key { display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 4px; border-radius: 6px; background: #fffdf8; color: #0c2233; font: 700 15px/1 var(--font-b); box-shadow: inset 0 -2px 0 rgba(12, 34, 51, .3); }
+.wh-or { font-size: .8em; opacity: .7; text-transform: lowercase; }
+html[data-view=table] .walk-hint { bottom: 18%; }
+.sp.walk-next { cursor: pointer; }
+.sp.walk-next::before { content: ''; position: absolute; inset: 2px; border-radius: 3px; z-index: 3; pointer-events: none; box-shadow: inset 0 0 0 3px #ffd54a, 0 0 12px 2px rgba(255, 213, 74, .7); animation: walkGlow 1s ease-in-out infinite; }
+.sp.walk-dest::after { content: ''; position: absolute; inset: 2px; border-radius: 3px; z-index: 3; pointer-events: none; box-shadow: inset 0 0 0 3px #E4002B; background: rgba(228, 0, 43, .1); }
+@keyframes walkGlow { 50% { box-shadow: inset 0 0 0 3px #ffd54a, 0 0 4px 0 rgba(255, 213, 74, .3); } }
 /* the overlay above the board centre: never tilted, so panels and cards stay readable */
 .board-wrap { position: relative; }
 .board-overlay {
@@ -1483,6 +1500,7 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 @media (prefers-reduced-motion: reduce) {
   .tower-in, .crane { transition: none; }
   .flick-hint.show .fh-hand::before { animation: none; }
+  .sp.walk-next::before, .walk-hint.nudge { animation: none; }
   .sp.fx-land .occ, .sp.fx-go .occ, .sp.fx-flip .sp-in, .sp.fx-sell .sp-in, .fw { animation: none; }
   .st-beacon .stand-in, .tower.topped .tower-in { animation: none; }
   .talk-b, .pchip.landed, .tag.jcard.landed, .sold.stamp, .bld .drop, .h3.drop, .pchip.fresh, .sp.here::after { animation: none; }
