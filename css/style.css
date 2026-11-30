@@ -575,6 +575,13 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .sp:hover::before { background: rgba(65, 182, 230, .16); }
 .sp.here::after { content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; box-shadow: inset 0 0 0 3px var(--occ, #E4002B); animation: herePulse 1.8s ease-in-out infinite; }
 @keyframes herePulse { 50% { box-shadow: inset 0 0 0 5px var(--occ, #E4002B); } }
+/* one-shot flourishes: a ripple where a token lands, GO lights up, a deed flips when mortgaged */
+.sp.fx-land .occ { animation: landRing .8s ease-out; }
+@keyframes landRing { 0% { box-shadow: inset 0 0 0 0 var(--occ); } 35% { box-shadow: inset 0 0 0 7px var(--occ); } 100% { box-shadow: inset 0 0 0 2px var(--occ); } }
+.sp.fx-go .occ { animation: goGlow 1.3s ease; }
+@keyframes goGlow { 25%, 60% { background: rgba(255, 213, 74, .38); box-shadow: inset 0 0 0 4px #ffd54a, inset 0 0 30px rgba(255, 213, 74, .9); } }
+.sp.fx-flip .sp-in, .sp.fx-sell .sp-in { animation: deedFlip .7s ease; }
+@keyframes deedFlip { 50% { filter: brightness(.82); clip-path: inset(0 46% 0 46%); } }
 /* every occupied space: a ring in the colour of whoever stands there, and a dot per player on the outer edge */
 .occ { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .sp.occupied .occ { box-shadow: inset 0 0 0 2px var(--occ); background: color-mix(in srgb, var(--occ) 10%, transparent); }
@@ -725,6 +732,22 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .dice-note.show { opacity: 1; }
 .dice-note.dbl { color: #E4002B; }
 html[data-view=table] .dice-note { bottom: 8%; }
+/* flick to roll */
+.board.can-flick { cursor: grab; touch-action: none; }
+.board.can-flick .sp { cursor: grab; }
+.board.flicking, .board.flicking .sp { cursor: grabbing; }
+.flick-hint {
+  position: absolute; left: 50%; bottom: 15%; transform: translate(-50%, 6px); z-index: 1; display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px 6px 10px; border-radius: 999px; background: #0c2233; color: #fff; white-space: nowrap; pointer-events: none;
+  font: 600 max(13px, calc(var(--c) * .026))/1 var(--font-d); text-transform: uppercase; letter-spacing: .05em;
+  box-shadow: 0 6px 18px -6px rgba(4, 20, 36, .55); opacity: 0; transition: opacity .25s ease, transform .25s ease;
+}
+.flick-hint.show { opacity: 1; transform: translate(-50%, 0); }
+.fh-hand { position: relative; width: 18px; height: 18px; flex: none; }
+.fh-hand::before { content: ''; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: #ffd54a; box-shadow: 0 0 0 2px rgba(255, 213, 74, .35); }
+.flick-hint.show .fh-hand::before { animation: flickDot 1.5s ease-in-out infinite; }
+@keyframes flickDot { 0%, 15% { transform: translate(-5px, 4px); opacity: 0; } 30% { opacity: 1; } 70% { transform: translate(7px, -6px); opacity: 1; } 100% { transform: translate(12px, -10px); opacity: 0; } }
+html[data-view=table] .flick-hint { bottom: 18%; }
 /* the overlay above the board centre: never tilted, so panels and cards stay readable */
 .board-wrap { position: relative; }
 .board-overlay {
@@ -985,6 +1008,10 @@ html[data-view="table"] .board::after {
 .tower.rising .crane { opacity: 1; }
 .tower.topped .tower-in { animation: topped 1s ease; }
 @keyframes topped { 30% { filter: brightness(1.9) drop-shadow(0 0 6px #ffd54a); } }
+.fw { position: absolute; bottom: 70%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--fc);
+  box-shadow: 0 -14px 0 var(--fc), 0 14px 0 var(--fc), 14px 0 0 var(--fc), -14px 0 0 var(--fc), 10px 10px 0 var(--fc), -10px 10px 0 var(--fc), 10px -10px 0 var(--fc), -10px -10px 0 var(--fc);
+  opacity: 0; animation: firework 1.9s ease-out var(--fd) infinite; }
+@keyframes firework { 0% { transform: translateY(40px) scale(.1); opacity: 0; } 30% { transform: translateY(0) scale(.2); opacity: 1; } 75% { transform: scale(1.3); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } }
 html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; transform: rotateX(-58deg); }
 
 /* table settings dialog */
@@ -1451,6 +1478,8 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 .talk-btn[aria-expanded="true"] { background: var(--surface-3); }
 @media (prefers-reduced-motion: reduce) {
   .tower-in, .crane { transition: none; }
+  .flick-hint.show .fh-hand::before { animation: none; }
+  .sp.fx-land .occ, .sp.fx-go .occ, .sp.fx-flip .sp-in, .sp.fx-sell .sp-in, .fw { animation: none; }
   .st-beacon .stand-in, .tower.topped .tower-in { animation: none; }
   .talk-b, .pchip.landed, .tag.jcard.landed, .sold.stamp, .bld .drop, .h3.drop, .pchip.fresh, .sp.here::after { animation: none; }
 }

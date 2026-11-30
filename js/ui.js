@@ -433,16 +433,16 @@
       g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + a);
       g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
     }
-    function tone(type, f0, t, a, d, peak, f1) {
+    function tone(type, f0, t, a, d, peak, f1, dest) {
       var o = ac.createOscillator(), g = ac.createGain();
       o.type = type;
       o.frequency.setValueAtTime(f0, t);
       if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + a + d);
       env(g, t, a, peak, d);
-      o.connect(g); g.connect(out);
+      o.connect(g); g.connect(dest || out);
       o.start(t); o.stop(t + a + d + 0.05);
     }
-    function noise(t, d, peak, type, freq, q) {
+    function noise(t, d, peak, type, freq, q, dest) {
       if (!noiseBuf) {
         noiseBuf = ac.createBuffer(1, Math.floor(ac.sampleRate * 0.6), ac.sampleRate);
         var ch = noiseBuf.getChannelData(0);
@@ -452,7 +452,7 @@
       src.buffer = noiseBuf;
       f.type = type || 'bandpass'; f.frequency.setValueAtTime(freq || 2000, t); f.Q.value = q || 1;
       env(g, t, 0.003, peak, d);
-      src.connect(f); f.connect(g); g.connect(out);
+      src.connect(f); f.connect(g); g.connect(dest || out);
       src.start(t, Math.random() * 0.35); src.stop(t + d + 0.06);
       return f;
     }
@@ -476,7 +476,6 @@
       clack: function (t) { noise(t, 0.05, 0.36, 'bandpass', 1700, 3); tone('triangle', 420, t, 0.002, 0.05, 0.09, 300); noise(t + 0.09, 0.03, 0.16, 'bandpass', 2300, 3); },
       clack2: function (t) { noise(t, 0.04, 0.24, 'bandpass', 2100, 3); tone('triangle', 470, t, 0.002, 0.04, 0.06, 330); noise(t + 0.12, 0.025, 0.1, 'bandpass', 2600, 3); },
       bill: function (t) { noise(t, 0.09, 0.07, 'highpass', 2600, 0.7); noise(t + 0.05, 0.07, 0.05, 'bandpass', 4200, 1.2); },
-      hop: function (t) { tone('sine', 1350 + Math.random() * 260, t, 0.002, 0.035, 0.06); },
       cashIn: function (t) { tone('triangle', 1046.5, t, 0.004, 0.08, 0.2); tone('triangle', 1568, t + 0.07, 0.004, 0.24, 0.18); tone('sine', 3136, t + 0.07, 0.002, 0.14, 0.04); },
       cashOut: function (t) { tone('triangle', 784, t, 0.004, 0.08, 0.16); tone('triangle', 523.25, t + 0.08, 0.004, 0.2, 0.14); },
       card: function (t) {
@@ -497,30 +496,98 @@
           tone('triangle', f, at, 0.01, d, 0.18); tone('square', f / 2, at, 0.01, d, 0.03);
         });
       },
+      hop: function (t, v) {                              // each player's token has its own little step
+        var k = (v || 0) % 6, f = [1350, 1120, 1580, 980, 1760, 1240][k] + Math.random() * 120;
+        tone(['sine', 'triangle', 'sine', 'triangle', 'sine', 'square'][k], f, t, 0.002, 0.035, k === 5 ? 0.025 : 0.06);
+        if (k % 2) noise(t, 0.02, 0.05, 'bandpass', f * 2, 3);
+      },
+      land: function (t) { tone('sine', 190, t, 0.002, 0.09, 0.16, 110); noise(t, 0.03, 0.1, 'lowpass', 700, 0.8); },
+      register: function (t) {                            // rent changing hands: the till rings
+        noise(t, 0.05, 0.2, 'bandpass', 3000, 2);
+        tone('triangle', 2093, t + 0.06, 0.002, 0.35, 0.12); tone('sine', 2637, t + 0.06, 0.002, 0.45, 0.07); tone('sine', 4186, t + 0.08, 0.002, 0.2, 0.03);
+      },
+      sad: function (t) { [392, 370, 349.2, 329.6].forEach(function (f, k) { var d = k === 3 ? 0.8 : 0.26; tone('sawtooth', f / 2, t + k * 0.3, 0.02, d, 0.05, k === 3 ? f / 2.2 : 0); tone('triangle', f, t + k * 0.3, 0.02, d, 0.06); }); },
+      whoosh: function (t) { var f = noise(t, 0.28, 0.12, 'bandpass', 400, 1.4); f.frequency.exponentialRampToValueAtTime(2600, t + 0.28); },
       stamp: function (t) { noise(t, 0.07, 0.34, 'lowpass', 900, 0.8); tone('sine', 170, t, 0.002, 0.13, 0.24, 85); noise(t + 0.012, 0.03, 0.12, 'bandpass', 2600, 2); },
       rise: function (t) { var o = noise(t, 0.5, 0.05, 'bandpass', 500, 2.5); o.frequency.exponentialRampToValueAtTime(1800, t + 0.5); tone('sine', 392, t + 0.05, 0.08, 0.35, 0.05, 523.25); },
       topout: function (t) { [783.99, 987.77, 1174.66, 1567.98].forEach(function (f, k) { tone('sine', f, t + k * 0.07, 0.004, 0.5 - k * 0.06, 0.09); }); tone('triangle', 196, t, 0.01, 0.3, 0.06); },
       plonk: function (t) { tone('sine', 260, t, 0.002, 0.1, 0.22, 120); tone('triangle', 660, t, 0.002, 0.05, 0.05, 420); noise(t, 0.035, 0.18, 'bandpass', 1500, 2.5); },
       blip: function (t) { tone('sine', 880, t, 0.004, 0.09, 0.12); tone('sine', 1320, t + 0.06, 0.004, 0.1, 0.08); }
     };
-    function play(name, delayMs) {
+    function play(name, delayMs, arg) {
       if (!FX[name] || !live()) return;
       try {
         var t = ac.currentTime + 0.01 + (delayMs || 0) / 1000;
         if (lastAt[name] && t - lastAt[name] < (name === 'hop' ? 0.03 : 0.09)) return;   // de-dupe bursts
         lastAt[name] = t;
-        FX[name](t);
+        FX[name](t, arg);
       } catch (e) { /* sound must never break the game */ }
+    }
+
+    // ---- background music: a mellow swing loop (walking bass, soft keys, brushed ride, a little vibraphone),
+    // synthesized and scheduled a moment ahead. It plays only on the game screen, only while sound is on, and
+    // has its own on/off in Table settings (wct.music).
+    var mus = { on: store.get('wct.music') !== false, want: false, timer: null, next: 0, n: 0, bus: null };
+    var BEAT = 60 / 100;
+    var PROG = [
+      { c: [57, 60, 64, 67], b: [41, 45, 48, 49] }, { c: [53, 57, 60, 64], b: [38, 41, 45, 44] },
+      { c: [58, 62, 65, 69], b: [43, 46, 50, 47] }, { c: [58, 62, 64, 69], b: [48, 46, 43, 40] },
+      { c: [57, 60, 64, 67], b: [41, 45, 48, 44] }, { c: [55, 60, 64, 67], b: [45, 48, 47, 46] },
+      { c: [57, 62, 65, 69], b: [46, 50, 48, 47] }, { c: [58, 62, 64, 69], b: [48, 46, 43, 40] }
+    ];
+    function mtof(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+    function keys(t, notes, d, v) { notes.forEach(function (m) { var f = mtof(m); tone('sine', f, t, 0.012, d, 0.03 * v, 0, mus.bus); tone('sine', f * 2, t, 0.005, d * 0.35, 0.007 * v, 0, mus.bus); }); }
+    function vibe(t, m) { var f = mtof(m); tone('sine', f, t, 0.004, 0.7, 0.042, 0, mus.bus); tone('sine', f * 4, t, 0.002, 0.18, 0.008, 0, mus.bus); }
+    function beat(t, n) {
+      var bar = Math.floor(n / 4) % PROG.length, b = n % 4, ch = PROG[bar], sw = BEAT * 2 / 3;
+      tone('triangle', mtof(ch.b[b]), t, 0.012, BEAT * 0.82, 0.15, 0, mus.bus);           // walking bass
+      tone('sine', mtof(ch.b[b]) / 2, t, 0.012, BEAT * 0.6, 0.05, 0, mus.bus);
+      noise(t, 0.09, b % 2 ? 0.03 : 0.022, 'highpass', 7200, 0.7, mus.bus);                  // ride
+      if (b % 2) noise(t + sw, 0.06, 0.016, 'highpass', 7600, 0.7, mus.bus);
+      if (b === 0 || b === 2) tone('sine', 88, t, 0.003, 0.16, 0.09, 46, mus.bus);           // soft kick
+      if (b === 0) keys(t, ch.c, 0.9, 1);                                                     // comping
+      if (b === 1 && bar % 2 === 0) keys(t + sw, ch.c, 0.45, 0.8);
+      if (b === 2 && bar % 2 === 1) keys(t + sw, ch.c, 0.5, 0.85);
+      if (Math.random() < 0.42) vibe(t + (Math.random() < 0.5 ? 0 : sw), ch.c[Math.floor(Math.random() * 4)] + (Math.random() < 0.3 ? 24 : 12));
+    }
+    function musicLive() { return mus.on && mus.want && live(); }
+    function tick() {
+      if (!musicLive()) return;
+      try {
+        if (!mus.bus) {
+          mus.bus = ac.createGain(); mus.bus.connect(out);
+          mus.bus.gain.setValueAtTime(0.0001, ac.currentTime);
+          mus.bus.gain.exponentialRampToValueAtTime(0.62, ac.currentTime + 2.5);
+          mus.next = ac.currentTime + 0.15; mus.n = 0;
+        }
+        if (mus.next < ac.currentTime - 0.05) mus.next = ac.currentTime + 0.08;        // the tab slept: don't catch up
+        while (mus.next < ac.currentTime + 0.45) { beat(mus.next, mus.n); mus.next += BEAT; mus.n++; }
+      } catch (e) { /* ignore */ }
+    }
+    function syncMusic() {
+      var run = mus.on && mus.want && !muted && !!AC();
+      if (run && !mus.timer) { mus.timer = setInterval(tick, 120); tick(); }
+      if (!run && mus.timer) {
+        clearInterval(mus.timer); mus.timer = null;
+        if (mus.bus) {
+          var bus = mus.bus; mus.bus = null;
+          try { bus.gain.cancelScheduledValues(ac.currentTime); bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), ac.currentTime); bus.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.6); setTimeout(function () { try { bus.disconnect(); } catch (e) { /* ignore */ } }, 900); } catch (e) { /* ignore */ }
+        }
+      }
     }
     function setMuted(m) {
       muted = !!m;
       store.set('wct.mute', muted);
       try {
         if (!muted) { unlock(); setTimeout(function () { play('blip'); }, 40); }
-        else if (ac && ac.suspend) { var pr = ac.suspend(); if (pr && pr.catch) pr.catch(function () { /* ignore */ }); }
+        syncMusic();
+        if (muted && ac && ac.suspend) { var pr = ac.suspend(); if (pr && pr.catch) pr.catch(function () { /* ignore */ }); }
       } catch (e) { /* ignore */ }
     }
-    return { unlock: unlock, play: play, setMuted: setMuted, muted: function () { return muted; }, supported: function () { return !!AC(); } };
+    function setMusic(on) { mus.on = !!on; store.set('wct.music', mus.on); if (mus.on) unlock(); syncMusic(); }
+    function wantMusic(w) { mus.want = !!w; syncMusic(); }
+    return { unlock: unlock, play: play, setMuted: setMuted, muted: function () { return muted; }, supported: function () { return !!AC(); },
+      setMusic: setMusic, musicOn: function () { return mus.on; }, wantMusic: wantMusic };
   })();
   function muteButton(extra) {
     var b = h('button', { class: 'btn icon ghost mute-btn' + (extra ? ' ' + extra : ''), type: 'button',
@@ -561,6 +628,7 @@
     for (var i = 0; i < ps.length; i++) if (ps[i] && ps[i].id === pid) return ps[i];
     return null;
   }
+  function seatOf(st, pid) { var k = -1; (st && st.players || []).some(function (p, i) { if (p.id === pid) { k = i; return true; } return false; }); return Math.max(0, k); }
   function curPlayer(st) { return (st && Array.isArray(st.players) && st.players[st.turn]) || null; }
   var NO_PROP = { owner: null, houses: 0, mortgaged: false };
   function propOf(st, idx) { return (st && st.props && st.props[idx]) || NO_PROP; }
@@ -1222,6 +1290,8 @@
     G.el.tokens = h('div', { class: 'token-layer', 'aria-hidden': 'true' });
     grid.appendChild(G.el.tokens);
     board.appendChild(grid);
+    G.el.board = board;
+    board.addEventListener('pointerdown', flickDown);
     G.el.overlay = buildOverlay();
     return board;
   }
@@ -1233,7 +1303,7 @@
     el.addEventListener('mouseleave', hideTip);
     el.addEventListener('focus', function () { showTip(i, el); });
     el.addEventListener('blur', hideTip);
-    el.addEventListener('click', function () { hideTip(); openSpace(i); });
+    el.addEventListener('click', function () { if (G.flickedAt && Date.now() - G.flickedAt < 500) return; hideTip(); openSpace(i); });
     el.addEventListener('keydown', function (e) { spaceKey(e, i); });
     el.appendChild(side === 'c' ? buildCorner(i, s) : buildEdge(i, s));
     return el;
@@ -1323,6 +1393,8 @@
     var o = h('div', { class: 'board-overlay' });
     G.el.diceNote = h('div', { class: 'dice-note', 'aria-live': 'polite' });
     o.appendChild(G.el.diceNote);
+    G.el.flickHint = h('div', { class: 'flick-hint', 'aria-hidden': 'true' }, h('span', { class: 'fh-hand' }), h('span', { text: 'Flick the board to roll' }));
+    o.appendChild(G.el.flickHint);
     G.el.stage = h('div', { class: 'stage' });
     o.appendChild(G.el.stage);
     G.el.cardLayer = h('div', { class: 'card-layer' });
@@ -1356,7 +1428,9 @@
         segmented([{ v: 'relaxed', t: 'Relaxed' }, { v: 'normal', t: 'Normal' }, { v: 'fast', t: 'Fast' }], paceName(), function (v) { store.set('wct.pace', v); m.refresh(); }, 'Pace')));
       body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Table talk' }), h('span', { text: 'Computer players chat as they play. Messages from people always show.' })),
         segmented([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], talkOn() ? 'on' : 'off', function (v) { store.set('wct.talk', v); if (v === 'off') hushTalk(); m.refresh(); }, 'Table talk')));
-      body.appendChild(h('p', { class: 'ts-tip' }, icon('dice'), h('span', { text: 'Hold Roll dice (or Space) to shake the dice in your hand, then let go to throw.' })));
+      body.appendChild(h('div', { class: 'ts-row' }, h('div', { class: 'ts-l' }, h('b', { text: 'Music' }), h('span', { text: SFX.muted() ? 'Background music. Sound is muted, so it stays quiet until you unmute.' : 'Background music while you play.' })),
+        segmented([{ v: 'on', t: 'On' }, { v: 'off', t: 'Off' }], SFX.musicOn() ? 'on' : 'off', function (v) { SFX.setMusic(v === 'on'); m.refresh(); }, 'Music')));
+      body.appendChild(h('p', { class: 'ts-tip' }, icon('dice'), h('span', { text: 'Flick the dice across the board with your mouse, or hold Roll dice (or Space) to shake them, then let go to throw.' })));
     }, actions: [{ label: 'Done', cls: 'primary', close: true }] });
   }
 
@@ -1489,7 +1563,7 @@
     var s = G.shake;
     if (!s || s.released) return null;
     s.released = true;
-    s.power = Math.max(0.25, Math.min(1, (Date.now() - s.t0) / 1400));
+    s.power = s.flickPower || Math.max(0.25, Math.min(1, (Date.now() - s.t0) / 1400));
     clearTimeout(s.safety);
     s.safety = setTimeout(function () { endShake(true); }, 7000);      // the roll never came (refused, or lost)
     return s;
@@ -1681,6 +1755,21 @@
       else if (ev.type === 'auctionEnd' && ev.winner && typeof ev.idx === 'number') G.justBought[ev.idx] = ev.winner;
     });
   }
+  // one-shot flourishes on a space: a ripple where a token lands, a glow on GO, a flip when a deed is mortgaged
+  function spaceFx(i, cls, ms) {
+    var el = G.el.spaces && G.el.spaces[i];
+    if (!el || reduced()) return;
+    el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+    setTimeout(function () { el.classList.remove(cls); }, ms || 900);
+  }
+  function boardFx(st) {
+    (st.events || []).forEach(function (ev) {
+      if (!ev) return;
+      if (ev.type === 'passGo') spaceFx(0, 'fx-go', 1300);
+      else if (ev.type === 'mortgage' && typeof ev.idx === 'number') spaceFx(ev.idx, 'fx-flip', 700);
+      else if (ev.type === 'sell' && typeof ev.idx === 'number') spaceFx(ev.idx, 'fx-sell', 700);
+    });
+  }
   function soldStamp(el, p) {
     var tag = el.querySelector('.sold'), want = p ? p.id : '';
     if ((tag ? tag.getAttribute('data-pid') : '') === want) return;
@@ -1820,7 +1909,12 @@
       }
     });
     G.el.skyline.setAttribute('data-lit', String(cp.lights));
-    G.el.skyline.classList.toggle('night', st.phase === 'gameOver');
+    var night = st.phase === 'gameOver';
+    if (night !== G.el.skyline.classList.contains('night')) {
+      G.el.skyline.classList.toggle('night', night);
+      [].forEach.call(G.el.skyline.querySelectorAll('.fw'), function (f) { f.remove(); });
+      if (night && !reduced()) for (var k = 0; k < 5; k++) G.el.skyline.appendChild(h('span', { class: 'fw', style: { left: (12 + k * 19) + '%', '--fd': (k * 0.37).toFixed(2) + 's', '--fc': ['#ffd54a', '#E4002B', '#41B6E6', '#fff', '#ffd54a'][k] } }));
+    }
     if (G.liveRender && (rose || topped)) SFX.play(topped ? 'topout' : 'rise', 500);
   }
   var HOUSE_SVG = '<svg viewBox="0 0 16 16"><path d="M1.5 15V7L8 1.5 14.5 7v8z"/></svg>';
@@ -1922,6 +2016,7 @@
         // picked up and set down somewhere else (Go To Jail): lift off, vanish, reappear and drop
         var up = Math.round(260 * K);
         try { lift.animate([{ transform: hopT(el, 0), opacity: 1 }, { transform: hopT(el, 1.6), opacity: 0 }], { duration: up, easing: 'ease-in', fill: 'forwards' }); } catch (e) { /* ignore */ }
+        SFX.play('whoosh');
         return wait(up).then(function () {
           tp.idx = ev.to; tp.jailed = landJailed;
           el.classList.add('snap'); placeTokens(st); void el.offsetWidth; el.classList.remove('snap');
@@ -1929,7 +2024,7 @@
             lift.getAnimations().forEach(function (a) { a.cancel(); });
             lift.animate([{ transform: hopT(el, 1.6), opacity: 0 }, { transform: hopT(el, 0), opacity: 1 }], { duration: Math.round(300 * K), easing: 'cubic-bezier(.5,0,.75,0)' });
           } catch (e) { /* ignore */ }
-          return wait(Math.round(320 * K)).then(function () { land(el, 220); SFX.play('hop'); });
+          return wait(Math.round(320 * K)).then(function () { land(el, 220); SFX.play('land'); });
         });
       }
       tp.idx = ev.to; tp.jailed = landJailed;
@@ -1948,7 +2043,7 @@
     var n = 0;
     return new Promise(function (resolve) {
       function step() {
-        if (n >= steps) { el.classList.remove('moving'); placeTokens(st); land(el, Math.round(240 * Math.max(0.6, K))); setTimeout(resolve, Math.round(120 * K)); return; }
+        if (n >= steps) { el.classList.remove('moving'); placeTokens(st); land(el, Math.round(240 * Math.max(0.6, K))); SFX.play('land'); spaceFx(ev.to, 'fx-land', 800); setTimeout(resolve, Math.round(120 * K)); return; }
         n++;
         tp.idx = (tp.idx + dir + 40) % 40;
         markOccupied(st);
@@ -1956,7 +2051,7 @@
         el.style.left = xy.x.toFixed(3) + '%';
         el.style.top = xy.y.toFixed(3) + '%';
         hop(el, stepMs, n === steps);
-        SFX.play('hop', Math.round(stepMs * 0.85));
+        SFX.play('hop', Math.round(stepMs * 0.85), seatOf(st, pid));
         setTimeout(step, stepMs);
       }
       step();
@@ -2131,6 +2226,52 @@
     });
     return b;
   }
+  // ---- flick to roll: press anywhere on the board, swipe and let go. The dice jump into your hand as you drag
+  // and fly off as you release, harder for a faster flick. A short tap still opens the space under it.
+  function setFlick(pid) {
+    G.flickActor = pid || null;
+    var on = !!pid && !G.busy && !G.animating;
+    if (G.el.board) G.el.board.classList.toggle('can-flick', on);
+    if (G.el.flickHint) G.el.flickHint.classList.toggle('show', on);
+  }
+  function flickDown(e) {
+    if (e.button !== 0 || !G.flickActor || G.busy || G.animating || G.shake || G.flick) return;
+    G.flick = { id: e.pointerId, pid: G.flickActor, x0: e.clientX, y0: e.clientY, live: false, pts: [{ x: e.clientX, y: e.clientY, t: Date.now() }] };
+    root.addEventListener('pointermove', flickMove, true);
+    root.addEventListener('pointerup', flickUp, true);
+    root.addEventListener('pointercancel', flickUp, true);
+  }
+  function flickMove(e) {
+    var f = G.flick;
+    if (!f || e.pointerId !== f.id) return;
+    var now = Date.now();
+    f.pts.push({ x: e.clientX, y: e.clientY, t: now });
+    while (f.pts.length > 2 && now - f.pts[0].t > 110) f.pts.shift();
+    if (!f.live && Math.sqrt(Math.pow(e.clientX - f.x0, 2) + Math.pow(e.clientY - f.y0, 2)) > 16) {
+      f.live = true;
+      hideTip();
+      if (G.el.board) G.el.board.classList.add('flicking');
+      if (G.el.flickHint) G.el.flickHint.classList.remove('show');
+      startShake(f.pid, 'flick');
+    }
+    if (f.live && e.cancelable) e.preventDefault();
+  }
+  function flickUp(e) {
+    var f = G.flick;
+    if (!f || e.pointerId !== f.id) return;
+    G.flick = null;
+    root.removeEventListener('pointermove', flickMove, true);
+    root.removeEventListener('pointerup', flickUp, true);
+    root.removeEventListener('pointercancel', flickUp, true);
+    if (G.el.board) G.el.board.classList.remove('flicking');
+    if (!f.live) return;
+    G.flickedAt = Date.now();
+    if (e.type === 'pointercancel') { endShake(true); setFlick(G.flickActor); return; }
+    var a = f.pts[0], dist = Math.sqrt(Math.pow(e.clientX - a.x, 2) + Math.pow(e.clientY - a.y, 2));
+    var speed = dist / Math.max(16, Date.now() - a.t);                // px per ms over the last tenth of a second
+    if (G.shake && G.shake.src === 'flick') { G.shake.flickPower = Math.max(0.3, Math.min(1, 0.3 + speed / 2.4)); throwHeld('flick'); return; }
+    if (legal(G.state, f.pid).indexOf('roll') >= 0) act(f.pid, { type: 'roll' });   // reduced motion: no shake, just roll
+  }
   function throwHeld(src) {
     if (!G.shake || G.shake.src !== src || G.shake.released) return;
     var pid = G.shake.pid;
@@ -2152,6 +2293,7 @@
     clear(box); clear(sub);
     if (fk) setTimeout(function () { if (!doc.activeElement || doc.activeElement === doc.body) refocus(G.el.side, fk); }, 0);
     if (st.phase === 'gameOver') {
+      setFlick(null);
       box.appendChild(actBtn('See results', 'primary', null, function () { showGameOver(st, true); }, 'trophy'));
       box.appendChild(actBtn('Back to menu', 'secondary', null, function () { fire('onLeave'); }, 'leave'));
       refreshDisabled();
@@ -2159,6 +2301,7 @@
     }
     var actor = mustAct(st), ctl = isCtl(actor), L = ctl ? legal(st, actor) : [];
     var has = function (t) { return L.indexOf(t) >= 0; };
+    setFlick(ctl && has('roll') ? actor : null);
     if (!ctl) {
       box.appendChild(h('p', { class: 'waiting' }, icon('hourglass'), h('span', { text: 'Waiting for ' + pname(st, actor) + '…' })));
     } else {
@@ -2204,6 +2347,7 @@
       b.disabled = off;
     });
     if (G.el.side) G.el.side.classList.toggle('is-busy', !!G.busy);
+    if (!G.flick) setFlick(G.flickActor);
   }
   function propsOf(st, pid) {
     var r = ecall('propsOf', [st, pid], null);
@@ -3573,11 +3717,12 @@
     if (G.cardTimer) { clearTimeout(G.cardTimer); G.cardTimer = null; }
     G.dismissCard = null; G.cardPid = null;
     G.el.timer = G.el.timerTxt = null;
-    hushTalk(); G.incoming = {}; G.justBought = {}; G.jbKey = null; G.liveRender = false;
+    hushTalk(); G.flick = null; G.flickActor = null; G.incoming = {}; G.justBought = {}; G.jbKey = null; G.liveRender = false;
     if (G.cashWait) Object.keys(G.cashWait).forEach(function (k) { clearTimeout(G.cashWait[k]); });
     G.cashWait = {};
   }
   function leaveGameScreen() {
+    SFX.wantMusic(false);
     endShake(false);
     G.queue = []; G.state = null; G.gameKey = null; G.animating = false;
     resetGameCaches();
@@ -3585,6 +3730,7 @@
   }
   function enterGame(st) {
     resetGameCaches();
+    SFX.wantMusic(true);
     var scr = h('section', { class: 'screen game-screen' });
     var board = buildBoard();
     var side = buildSidebar();
@@ -3628,6 +3774,7 @@
     G.cashLag = 0;
     if (!fresh && prev && st.seq > prev.seq) {
       guard('money', function () { moneyFlights(st); });
+      if (G.liveRender) guard('boardfx', function () { boardFx(st); });
       guard('deeds', function () { deedFlights(st, prev); });
       guard('talk', function () { tableTalk(st, prev); });
     }
@@ -3649,7 +3796,7 @@
     refreshDisabled();
   }
   // one or two sounds per applied action, most important first (the dice/hop/card sounds play during animation)
-  var SOUND_RANK = ['fanfare', 'jail', 'gavel', 'build', 'cashIn', 'cashOut'];
+  var SOUND_RANK = ['fanfare', 'sad', 'jail', 'gavel', 'build', 'register', 'cashIn', 'cashOut'];
   function eventSounds(st) {
     if (G.queue.length > 5) return;                    // catching up on a backlog: stay quiet
     var want = {};
@@ -3666,8 +3813,9 @@
         case 'pay':
           if (ev.to && !ev.from) want.cashIn = 1;
           else if (ev.from && !ev.to) want.cashOut = 1;
-          else if (ev.from && ev.to) want[isCtl(ev.to) && !isCtl(ev.from) ? 'cashIn' : 'cashOut'] = 1;
+          else if (ev.from && ev.to) want.register = 1;
           break;
+        case 'bankrupt': want.sad = 1; break;
       }
     });
     var list = SOUND_RANK.filter(function (k) { return want[k]; }).slice(0, 2);
