@@ -603,8 +603,9 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 }
 .sold b { font: 700 max(11px, calc(var(--bs) * .0135))/1 var(--font-d); letter-spacing: .08em; text-transform: uppercase; color: #0c2233; padding-top: 2px; }
 .sold span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 max(11px, calc(var(--bs) * .0108))/1.1 var(--font-b); color: #0c2233; }
-.side-b .sold { left: 50%; top: 40%; } .side-t .sold { left: 50%; top: 60%; }
-.side-l .sold { left: 60%; top: 50%; } .side-r .sold { left: 40%; top: 50%; }
+/* toward the outer (price) edge, so a token standing on the space doesn't cover it */
+.side-b .sold { left: 50%; top: 74%; } .side-t .sold { left: 50%; top: 26%; }
+.side-l .sold { left: 26%; top: 50%; } .side-r .sold { left: 74%; top: 50%; }
 .sold.stamp { animation: stampIn .42s cubic-bezier(.2, .9, .3, 1.25) both; }
 @keyframes stampIn {
   from { transform: translate(-50%, -50%) rotate(-26deg) scale(2.4); opacity: 0; }
@@ -733,9 +734,9 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .dice-note.dbl { color: #E4002B; }
 html[data-view=table] .dice-note { bottom: 8%; }
 /* flick to roll */
-.board.can-flick { cursor: grab; touch-action: none; }
+.board.can-flick { cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
 .board.can-flick .sp { cursor: grab; }
-.board.flicking, .board.flicking .sp { cursor: grabbing; }
+.board.flicking, .board.flicking .sp { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 .flick-hint {
   position: absolute; left: 50%; bottom: 15%; transform: translate(-50%, 6px); z-index: 1; display: flex; align-items: center; gap: 8px;
   padding: 6px 14px 6px 10px; border-radius: 999px; background: #0c2233; color: #fff; white-space: nowrap; pointer-events: none;
