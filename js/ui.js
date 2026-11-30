@@ -2060,7 +2060,7 @@
   function walkHint(w) {
     var hint = G.el.walkHint;
     if (!hint) return;
-    if (!w || w.done) { hint.classList.remove('show'); return; }
+    if (!w || w.done) { hint.classList.remove('show'); clear(hint); return; }
     var d = walkDirAt(w.tp.idx, w.dir), left = w.steps - w.n;
     clear(hint);
     hint.appendChild(h('span', { class: 'wh-key', text: WALK_ARROW[d] }));
