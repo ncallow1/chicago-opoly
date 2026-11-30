@@ -453,7 +453,7 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .profile-body { display: flex; justify-content: center; padding: 14px 20px 40px; }
 .profile-card { width: min(560px, 100%); padding: 24px; display: flex; flex-direction: column; gap: 10px; }
 .profile-preview { display: flex; align-items: center; gap: 16px; padding: 4px 0 10px; }
-.pv-name { font: 700 30px/1.1 var(--font-d); text-transform: uppercase; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-name { font: 700 30px/1.1 var(--font-d); text-transform: uppercase; letter-spacing: .02em; min-width: 0; overflow-wrap: break-word; }
 .profile-card .tok-pick { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 .profile-card .col-pick { justify-content: start; gap: 12px; }
 .profile-card .pick-label { margin-top: 6px; }
@@ -479,7 +479,7 @@ input[type="number"].input { font-variant-numeric: tabular-nums; }
 .lb-seat { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 8px 8px 8px 10px; border-radius: 13px; background: var(--surface-2); }
 .lb-seat.away { opacity: .65; }
 .lb-seat.empty { background: transparent; border: 2px dashed var(--line); color: var(--muted); min-height: 52px; }
-.lb-name { flex: 1; min-width: 0; font: 600 16px/1.2 var(--font-b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb-name { flex: 1; min-width: 0; font: 600 16px/1.2 var(--font-b); overflow-wrap: break-word; }
 .lb-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .lb-ctl { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .lb-ctl .btn { flex: 1 1 200px; }
@@ -1087,8 +1087,9 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 .prow.bk .pr-nm, .prow.bk .pr-cash { text-decoration: line-through; text-decoration-thickness: 2px; }
 .pr-disc { display: flex; }
 .pr-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.pr-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.pr-nm { font: 600 15px/1.2 var(--font-b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pr-top { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; min-width: 0; }
+/* names always show in full: a long name wraps, and the tags drop under it */
+.pr-nm { font: 600 15px/1.2 var(--font-b); flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: break-word; }
 .pr-tags { display: flex; align-items: center; gap: 4px; flex: none; }
 .pr-tags .tag { padding: 1px 6px; }
 .pr-tags .tag.bot { padding: 1px 4px; }
@@ -1283,7 +1284,7 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 .tcols { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: start; }
 .tcol { min-width: 0; padding: 12px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); border-top: 5px solid var(--pc); }
 .tcol-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font: 600 18px/1.1 var(--font-d); text-transform: uppercase; letter-spacing: .02em; min-width: 0; }
-.tcol-h span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcol-h span:last-child { min-width: 0; overflow-wrap: break-word; }
 .tprops { display: flex; flex-direction: column; gap: 4px; max-height: min(300px, 36vh); overflow: auto; margin-bottom: 12px; padding-right: 2px; }
 .tprops .empty { padding: 8px 2px; }
 .tprop {
