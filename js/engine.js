@@ -244,7 +244,7 @@
     var pw = a && typeof a.power === 'number' && isFinite(a.power) ? Math.max(0, Math.min(1, a.power)) : null;
     var sp = a && typeof a.spin === 'number' && isFinite(a.spin) ? Math.max(-1, Math.min(1, a.spin)) : null;
     if (pw === null && sp === null) return null;
-    return { power: pw === null ? 0.5 : Math.round(pw * 1000) / 1000, spin: sp === null ? 0 : Math.round(sp * 1000) / 1000 };
+    return { power: pw === null ? 0.5 : (Math.round(pw * 1000) / 1000) || 0, spin: sp === null ? 0 : (Math.round(sp * 1000) / 1000) || 0 };
   }
   function throwDice(S, sk) {
     var a = die(S), b = die(S);

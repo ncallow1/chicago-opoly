@@ -2739,11 +2739,28 @@
     if (mode === 'skip' || reduced() || !hasMoneyEvents(st)) return 0;
     return Math.round(520 * paceK(mode));
   }
-  function moneyFlights(st) {
+  function moneyFlights(st, prev) {
     var mode = backlogMode();
     if (mode === 'skip' || reduced() || !G.el.fx) return;
     var K = paceK(mode), list = [];
     var add = function (amount, from, to, bills) { if (amount > 0 && from && to && list.length < 6) list.push({ amount: amount, from: from, to: to, bills: bills }); };
+    // a player paying out of pocket hands over bills from their own wallet (as it stood before),
+    // and any change flies back from the bank
+    var wallets = {};
+    var outOf = function (pid, amount, dest) {
+      var src = cashSpot(pid);
+      if (!(pid in wallets)) wallets[pid] = walletOf(prev ? playerOf(prev, pid) : null);
+      var w = wallets[pid], give = ecall('pickBills', [w, amount], null);
+      if (!give) { add(amount, src, dest); return; }
+      var handed = [], paid = 0;
+      DEN.forEach(function (v, k) { paid += (give[k] | 0) * v; w[k] -= give[k] | 0; for (var n = 0; n < (give[k] | 0) && handed.length < 8; n++) handed.unshift(billOf(v)); });
+      add(amount, src, dest, handed);
+      if (paid > amount) {
+        var ch = ecall('billsFor', [paid - amount], null), back = [];
+        if (ch) DEN.forEach(function (v, k) { w[k] += ch[k] | 0; for (var n = 0; n < (ch[k] | 0) && back.length < 6; n++) back.unshift(billOf(v)); });
+        add(paid - amount, bankSpot(), src, back);
+      }
+    };
     // a hand-over flies the very bills that were handed over (and the change comes back)
     var hand = null;
     (st.events || []).forEach(function (ev) { if (ev && ev.type === 'handover' && ev.to !== 'many') hand = ev; });
@@ -2764,14 +2781,15 @@
       }
       switch (ev.type) {
         case 'pay':
-          add(ev.amount, ev.from ? cashSpot(ev.from) : (ev.pot ? potSpot() : bankSpot()), ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()));
+          if (ev.from) outOf(ev.from, ev.amount, ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()));
+          else add(ev.amount, ev.pot ? potSpot() : bankSpot(), ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()));
           break;
         case 'passGo': add(RULES.goSalary || 200, spaceSpot(0), cashSpot(ev.pid)); break;
-        case 'buy': add(ev.price, cashSpot(ev.pid), spaceSpot(ev.idx)); break;
-        case 'auctionEnd': if (ev.winner) add(ev.price, cashSpot(ev.winner), bankSpot()); break;
+        case 'buy': outOf(ev.pid, ev.price, spaceSpot(ev.idx)); break;
+        case 'auctionEnd': if (ev.winner) outOf(ev.winner, ev.price, bankSpot()); break;
         case 'build':
           g = GROUPS[(SPACES[ev.idx] || {}).group];
-          if (g && g.houseCost) add(g.houseCost, cashSpot(ev.pid), spaceSpot(ev.idx));
+          if (g && g.houseCost) outOf(ev.pid, g.houseCost, spaceSpot(ev.idx));
           break;
         case 'sell':
           g = GROUPS[(SPACES[ev.idx] || {}).group];
@@ -2779,7 +2797,7 @@
           break;
         case 'mortgage':
           mv = ecall('mortgageValue', [ev.idx], 0) || Math.round(((SPACES[ev.idx] || {}).price || 0) / 2);
-          if (ev.on) add(mv, bankSpot(), cashSpot(ev.pid)); else add(Math.round(mv * 1.1), cashSpot(ev.pid), bankSpot());
+          if (ev.on) add(mv, bankSpot(), cashSpot(ev.pid)); else outOf(ev.pid, Math.round(mv * 1.1), bankSpot());
           break;
       }
     });
@@ -4032,7 +4050,7 @@
     renderSidebar(st, ctx);
     G.cashLag = 0;
     if (!fresh && prev && st.seq > prev.seq) {
-      guard('money', function () { moneyFlights(st); });
+      guard('money', function () { moneyFlights(st, prev); });
       if (G.liveRender) guard('boardfx', function () { boardFx(st); });
       guard('deeds', function () { deedFlights(st, prev); });
       guard('talk', function () { tableTalk(st, prev); });

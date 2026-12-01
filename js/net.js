@@ -215,7 +215,7 @@
         case 'pid': if (typeof v !== 'string' || !PID_RE.test(v)) return null; out[k] = v; break;
         case 'bool': if (typeof v !== 'boolean') return null; out[k] = v; break;
       case 'unit': if (typeof v === 'number' && isFinite(v)) out[k] = Math.max(0, Math.min(1, Math.round(v * 1000) / 1000)); break;   // optional
-      case 'signed': if (typeof v === 'number' && isFinite(v)) out[k] = Math.max(-1, Math.min(1, Math.round(v * 1000) / 1000)); break;
+      case 'signed': if (typeof v === 'number' && isFinite(v)) out[k] = Math.max(-1, Math.min(1, Math.round(v * 1000) / 1000)) || 0; break;
       case 'bills':                                                                                   // optional: 7 bill counts
         if (v === undefined || v === null) break;
         if (!Array.isArray(v) || v.length !== 7) return null;
