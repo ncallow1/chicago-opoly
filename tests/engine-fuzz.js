@@ -30,7 +30,7 @@ function weighted(R, w) {
 
 const MANAGE = ['build', 'sell', 'mortgage', 'unmortgage'];
 const KNOWN_EVENTS = new Set(['dice', 'move', 'card', 'pay', 'buy', 'build', 'sell', 'mortgage', 'jail', 'passGo',
-  'auctionEnd', 'trade', 'bankrupt', 'gameOver']);
+  'auctionEnd', 'trade', 'bankrupt', 'gameOver', 'handover', 'bills']);
 const PHASES = new Set(['preRoll', 'buy', 'auction', 'debt', 'postRoll', 'gameOver']);
 const ALL_IDS = {}, JAIL_ID = {};
 ['chance', 'chest'].forEach(d => {
@@ -79,6 +79,10 @@ function invariants(s) {
     assert(Array.isArray(p.jailCards), 'jailCards array');
     p.jailCards.forEach(d => { assert(d === 'chance' || d === 'chest', 'jail card deck'); held[d]++; });
     if (p.inJail) assert.strictEqual(p.pos, 10, 'jailed player sits on the jail space');
+    // paper money: the wallet always adds up to the player's cash
+    assert(Array.isArray(p.bills) && p.bills.length === E.DENOMS.length, 'bills array for ' + p.id);
+    p.bills.forEach(n => assert(Number.isInteger(n) && n >= 0, 'bill counts are non-negative integers'));
+    assert.strictEqual(E.billsTotal(p.bills), p.cash, 'bills add up to cash for ' + p.id);
     if (p.bankrupt) {
       assert.strictEqual(p.cash, 0, 'bankrupt cash');
       assert.strictEqual(p.jailCards.length, 0, 'bankrupt cards');
@@ -127,6 +131,16 @@ function invariants(s) {
   if (s.dice) assert(s.dice.length === 2 && s.dice.every(d => Number.isInteger(d) && d >= 1 && d <= 6), 'dice');
   assert(Array.isArray(s.events), 'events');
   s.events.forEach(e => assert(KNOWN_EVENTS.has(e.type), 'unknown event ' + e.type));
+  s.events.filter(e => e.type === 'handover').forEach(e => {
+    assert(Number.isInteger(e.amount) && e.amount > 0, 'handover amount');
+    const t = E.billsTotal(e.bills);
+    assert(t >= e.amount, 'handed bills cover the amount');
+    assert.strictEqual(E.billsTotal(e.change), t - e.amount, 'change is the difference');
+    e.bills.forEach((n, k) => { if (n > 0) assert(t - E.DENOMS[k] < e.amount, 'no unneeded bill handed over'); });
+  });
+  s.events.filter(e => e.type === 'dice' && e.power != null).forEach(e => {
+    assert(e.power >= 0 && e.power <= 1 && e.spin >= -1 && e.spin <= 1, 'dice skill in range');
+  });
   assert(Array.isArray(s.log) && s.log.length <= 80, 'log length');
   s.log.forEach(l => assert(typeof l.text === 'string' && l.text.length && Number.isInteger(l.seq), 'log entry'));
   if (s.phase === 'gameOver') {
@@ -293,6 +307,13 @@ function candidates(s, pid, t, R) {
     }
     case 'respondTrade': return [{ type: t, accept: false }, { type: t, accept: true }];
     case 'useJailCard': return [{ type: t }, { type: t, deck: 'chance' }, { type: t, deck: 'chest' }];
+    case 'breakBill': return E.DENOMS.map(d => ({ type: t, denom: d }));
+    case 'roll': return [{ type: t }, { type: t, power: 1, spin: 1 }, { type: t, power: 0, spin: -1 }];
+    case 'payDebt': {
+      const c = [{ type: t }];
+      if (me && s.debt && s.debt.pid === pid) { const g = E.pickBills(E.walletOf(me), s.debt.amount); if (g) c.push({ type: t, bills: g }); }
+      return c;
+    }
     default: return [{ type: t }];
   }
 }
@@ -325,14 +346,14 @@ function negativeCheck(s, pid, R) {
 
 const BASE = { roll: 10, endTurn: 10, buy: 9, auction: 1.5, bid: 4, pass: 3, payJail: 2, useJailCard: 3,
   build: 7, sell: 0.4, mortgage: 0.5, unmortgage: 1.5, proposeTrade: 0.5, respondTrade: 10, cancelTrade: 1.5,
-  payDebt: 20, bankrupt: 0.2 };
+  payDebt: 20, bankrupt: 0.2, breakBill: 0.4, tidyBills: 0.3 };
 
 function choose(s, pid, L, R) {
   const me = E.player(s, pid);
   const w = {};
   L.forEach(t => { if (t !== 'endGame') w[t] = BASE[t]; });
   if (s.phase === 'debt' && s.debt && s.debt.pid === pid) {
-    if (w.payDebt) { w.bankrupt = 0.1; if (w.sell) w.sell = 0.5; if (w.mortgage) w.mortgage = 0.5; }
+    if (w.payDebt) { if (w.sell) w.sell = 0.5; if (w.mortgage) w.mortgage = 0.5; }
     else {
       if (w.sell) w.sell = 4;
       if (w.mortgage) w.mortgage = 4;
@@ -360,6 +381,13 @@ function choose(s, pid, L, R) {
     case 'proposeTrade': a = genTrade(s, pid, R); break;
     case 'respondTrade': a.accept = R() < 0.5; break;
     case 'useJailCard': if (R() < 0.5) a.deck = pick(R, me.jailCards); break;
+    case 'roll': if (R() < 0.6) { a.power = R(); a.spin = R() * 2 - 1; if (R() < 0.1) a.power = 'x'; } break;
+    case 'payDebt': if (R() < 0.6) { a.bills = E.pickBills(E.walletOf(me), s.debt.amount); } break;
+    case 'breakBill': {
+      const w = E.walletOf(me), can = E.DENOMS.filter((d, k) => k > 0 && w[k] > 0);
+      a.denom = pick(R, can);
+      break;
+    }
   }
   return a;
 }
@@ -433,7 +461,7 @@ function playGame(gameSeed, opts) {
       if (steps % viewEvery === 0) viewCheck(s);
       if (R() < 0.03) negativeCheck(s, pid, R);
       action = choose(s, pid, L, R);
-      assert(action && L.includes(action.type), 'policy picked an unlisted action');
+      assert(action && L.includes(action.type), 'policy picked an unlisted action: ' + JSON.stringify(action) + ' from [' + L + ']');
     }
     // The input is deep-frozen (strict-mode writes throw -> 'Engine error'), and every 8th action we
     // additionally compare its JSON before/after.

@@ -106,7 +106,7 @@ async function humanStep(page, policy) {
   if (s.tradeTo === s.me) { await clickFk(page, 'tr-no'); return { did: 'reject trade' }; }
   if (s.phase === 'auction') { await clickFk(page, 'au-pass'); return { did: 'auction pass' }; }
   if (s.phase === 'debt') {
-    if (has('payDebt')) { await clickFk(page, 'd-pay'); return { did: 'pay debt' }; }
+    if (has('payDebt')) { await clickFk(page, 'd-count'); await clickFk(page, 'd-pay'); return { did: 'hand over' }; }
     const raise = page.locator('[data-fk^="ds-"]:not([disabled]), [data-fk^="dm-"]:not([disabled])').first();
     if (await raise.count()) { await raise.click({ timeout: 4000 }); return { did: 'raise cash' }; }
     await clickFk(page, 'd-bk');

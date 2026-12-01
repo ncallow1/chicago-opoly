@@ -1,4 +1,4 @@
-/* Windy City Tycoon — rules engine (CHI.Engine).
+/* Chicago-opoly — rules engine (CHI.Engine).
  *
  * Pure functions over plain-JSON game states (shape: CONTRACT.md). applyAction() validates the action
  * against the INPUT state (read-only), then deep-clones it (cloneJSON: same result as
@@ -81,7 +81,7 @@
   var MAX_LOG = 80;
   var ACTIONS = ['roll', 'buy', 'auction', 'bid', 'pass', 'endTurn', 'payJail', 'useJailCard',
     'build', 'sell', 'mortgage', 'unmortgage', 'proposeTrade', 'respondTrade', 'cancelTrade',
-    'payDebt', 'bankrupt', 'endGame'];
+    'payDebt', 'bankrupt', 'endGame', 'breakBill', 'tidyBills'];
   var END_REASONS = { manual: 1, time: 1, rounds: 1 };
   var MANAGE_PHASES = {
     build:      { preRoll: 1, postRoll: 1, buy: 1 },
@@ -90,6 +90,11 @@
     mortgage:   { preRoll: 1, postRoll: 1, buy: 1, debt: 1 }
   };
   var hasOwn = Object.prototype.hasOwnProperty;
+  var DENOMS = (Array.isArray(RULES.bills) && RULES.bills.length) ? RULES.bills.slice() : [1, 5, 10, 20, 50, 100, 500];
+  var NB = DENOMS.length;
+  // what one bill of each size is broken into at the bank (same order as DENOMS)
+  var BREAKS = { 5: [5, 0, 0, 0, 0, 0, 0], 10: [0, 2, 0, 0, 0, 0, 0], 20: [0, 0, 2, 0, 0, 0, 0],
+    50: [0, 0, 1, 2, 0, 0, 0], 100: [0, 0, 0, 0, 2, 0, 0], 500: [0, 0, 0, 0, 0, 5, 0] };
 
   // ------------------------------------------------------------------ small utils
   function money(n) {
@@ -159,6 +164,103 @@
     return arr;
   }
   function randomSeed() { return Math.floor(Math.random() * 4294967296) >>> 0; }
+
+  // ------------------------------------------------------------------ paper money (bills)
+  // A wallet is an array of bill counts in DENOMS order ([$1, $5, $10, $20, $50, $100, $500]). The engine keeps
+  // every player's wallet adding up to their cash: money paid in arrives as the fewest bills, money paid out
+  // without a hand-over (buying, building, fees) is counted out automatically, with change from the bank.
+  function billsOk(b) {
+    if (!Array.isArray(b) || b.length !== NB) return false;
+    for (var k = 0; k < NB; k++) if (typeof b[k] !== 'number' || !(b[k] >= 0) || Math.floor(b[k]) !== b[k] || b[k] > 1e6) return false;
+    return true;
+  }
+  function billsTotal(b) { var t = 0; for (var k = 0; k < NB; k++) t += (b[k] | 0) * DENOMS[k]; return t; }
+  function billsFor(amount) {                 // fewest bills for an amount
+    var out = [], left = Math.max(0, Math.round(amount) || 0);
+    for (var k = NB - 1; k >= 0; k--) { out[k] = Math.floor(left / DENOMS[k]); left -= out[k] * DENOMS[k]; }
+    return out;
+  }
+  function startWallet(cash) {
+    var sb = RULES.startBills;
+    if (billsOk(sb) && billsTotal(sb) === cash) return sb.slice();
+    return billsFor(cash);
+  }
+  // A player's wallet as it stands (rebuilt from cash when missing or out of step, e.g. an older save).
+  function walletOf(p) {
+    var cash = cashOf(p);
+    if (p && billsOk(p.bills) && billsTotal(p.bills) === cash) return p.bills.slice();
+    return startWallet(Math.max(0, cash));
+  }
+  // Which bills to hand over for `amount` from wallet `have`: as close to exact as the wallet allows, with no
+  // bill that isn't needed. null when the wallet holds less than the amount.
+  function pickBills(have, amount) {
+    if (!billsOk(have) || !(amount > 0)) return null;
+    if (billsTotal(have) < amount) return null;
+    var give = [], left = amount, k;
+    for (k = NB - 1; k >= 0; k--) { give[k] = Math.min(have[k], Math.floor(left / DENOMS[k])); left -= give[k] * DENOMS[k]; }
+    if (left > 0) {                          // no exact way: add the smallest bill still in the wallet (it covers the rest)
+      for (k = 0; k < NB; k++) if (have[k] - give[k] > 0 && DENOMS[k] >= left) { give[k] += 1; break; }
+      for (k = 0; k < NB; k++) {             // then drop the bills that are no longer needed, smallest first
+        while (give[k] > 0 && billsTotal(give) - DENOMS[k] >= amount) give[k] -= 1;
+      }
+    }
+    return give;
+  }
+  // Problem with handing over `give` for `amount` from wallet `have`, or null.
+  function handProblem(have, give, amount) {
+    if (!billsOk(give)) return 'Hand over bills as a list of counts: $1, $5, $10, $20, $50, $100, $500.';
+    for (var k = 0; k < NB; k++) if (give[k] > have[k]) return "You don't have that many $" + DENOMS[k] + ' bills.';
+    var t = billsTotal(give);
+    if (t < amount) return 'That is only ' + money(t) + ' — you owe ' + money(amount) + '.';
+    for (k = 0; k < NB; k++) if (give[k] > 0 && t - DENOMS[k] >= amount) return "You don't need to hand over that $" + DENOMS[k] + ' bill.';
+    return null;
+  }
+  function addBills(a, b) { for (var k = 0; k < NB; k++) a[k] += b[k] | 0; return a; }
+  function subBills(a, b) { for (var k = 0; k < NB; k++) a[k] -= b[k] | 0; return a; }
+  // Bring every wallet back in line with cash after an action (paid-in money -> fewest bills; paid-out money ->
+  // counted out of the wallet, change back from the bank).
+  function syncBills(S) {
+    S.players.forEach(function (p) {
+      var cash = Math.max(0, cashOf(p));
+      var b = billsOk(p.bills) ? p.bills.slice() : startWallet(cash);
+      var diff = cash - billsTotal(b);
+      if (diff > 0) addBills(b, billsFor(diff));
+      else if (diff < 0) {
+        var give = pickBills(b, -diff);
+        if (give) { subBills(b, give); addBills(b, billsFor(billsTotal(give) + diff)); } else b = billsFor(cash);
+      }
+      p.bills = b;
+    });
+  }
+
+  // ------------------------------------------------------------------ the dice, with a little skill
+  // A roll may carry how hard the dice were thrown (power 0..1) and how much spin they got (spin -1..1). Both are
+  // gentle nudges, never certainties: a hard throw leans toward high totals and a soft one toward low totals
+  // (at the extremes, about a third of rolls get a second chance that lands closer to the aim), topspin makes
+  // doubles a little likelier and backspin a little rarer (up to ~10% of rolls). A mid throw with no spin (or a
+  // roll without them) is a plain fair roll and uses the PRNG exactly as before.
+  var SKILL_PULL = 0.35, SPIN_PULL = 0.10;
+  function skillOf(a) {
+    var pw = a && typeof a.power === 'number' && isFinite(a.power) ? Math.max(0, Math.min(1, a.power)) : null;
+    var sp = a && typeof a.spin === 'number' && isFinite(a.spin) ? Math.max(-1, Math.min(1, a.spin)) : null;
+    if (pw === null && sp === null) return null;
+    return { power: pw === null ? 0.5 : Math.round(pw * 1000) / 1000, spin: sp === null ? 0 : Math.round(sp * 1000) / 1000 };
+  }
+  function throwDice(S, sk) {
+    var a = die(S), b = die(S);
+    if (!sk) return [a, b];
+    var w = Math.abs(sk.power - 0.5) * 2;
+    if (w > 0 && rand(S) < SKILL_PULL * w) {
+      var aim = 2 + 10 * sk.power, c = die(S), d = die(S);
+      if (Math.abs(c + d - aim) < Math.abs(a + b - aim)) { a = c; b = d; }
+    }
+    var q = Math.abs(sk.spin);
+    if (q > 0 && rand(S) < SPIN_PULL * q) {
+      if (sk.spin > 0 && a !== b) b = a;                                 // topspin: the dice tumble together
+      else if (sk.spin < 0 && a === b) b = b === 6 ? 5 : b + 1;          // backspin: one die skids on a pip
+    }
+    return [a, b];
+  }
 
   // ------------------------------------------------------------------ read-only queries
   function findPlayer(s, pid) {
@@ -450,10 +552,11 @@
   }
 
   var V = {};
-  V.roll = function (s, pid) {
+  V.roll = function (s, pid, a) {
     var e = notCurrent(s, pid); if (e) return e;
-    if (s.phase === 'preRoll') return {};
-    if (s.phase === 'postRoll') return s.canRollAgain ? {} : 'You already rolled this turn — end your turn.';
+    var ok = { skill: skillOf(a) };
+    if (s.phase === 'preRoll') return ok;
+    if (s.phase === 'postRoll') return s.canRollAgain ? ok : 'You already rolled this turn — end your turn.';
     return phaseBlock(s);
   };
   V.buy = function (s, pid) {
@@ -580,7 +683,7 @@
     if (s.trade.from !== pid) return 'Only the player who made the offer can withdraw it.';
     return {};
   };
-  V.payDebt = function (s, pid) {
+  V.payDebt = function (s, pid, a) {
     if (s.phase !== 'debt' || !s.debt) return 'There is no debt to pay.';
     if (s.debt.pid !== pid) {
       var d = findPlayer(s, s.debt.pid);
@@ -588,12 +691,43 @@
     }
     var p = findPlayer(s, pid);
     if (!(cashOf(p) >= s.debt.amount)) return 'You owe ' + money(s.debt.amount) + ' but have only ' + money(cashOf(p)) + ' — sell buildings or mortgage properties first.';
-    return {};
+    var have = walletOf(p), give;
+    if (a && a.bills != null) {
+      var err = handProblem(have, a.bills, s.debt.amount);
+      if (err) return err;
+      give = a.bills.slice();
+    } else give = pickBills(have, s.debt.amount);
+    return { give: give };
   };
   V.bankrupt = function (s, pid) {
     if (s.phase !== 'debt' || !s.debt) return 'You can only declare bankruptcy when you owe money you cannot pay.';
     if (s.debt.pid !== pid) return 'Only the player in debt can declare bankruptcy.';
+    if (cashOf(findPlayer(s, pid)) >= s.debt.amount) return 'You have enough cash to pay — hand it over instead.';
     return {};
+  };
+  // Making change at the bank: break one bill into smaller ones, or swap the whole wallet for the fewest bills.
+  // Allowed any time the player is still in the game (not during a pending trade or after the game ends).
+  function walletCheck(s, pid) {
+    var p = findPlayer(s, pid);
+    if (!p) return 'You are not in this game.';
+    if (p.bankrupt) return 'You are out of the game.';
+    if (s.phase === 'gameOver') return 'The game is over.';
+    return null;
+  }
+  V.breakBill = function (s, pid, a) {
+    var e = walletCheck(s, pid); if (e) return e;
+    var d = toInt(a && a.denom);
+    var k = d === null ? -1 : DENOMS.indexOf(d);
+    if (k < 0) return 'Choose a bill to break: $5, $10, $20, $50, $100 or $500.';
+    if (!BREAKS[d]) return "A $1 bill can't be broken.";
+    if (!(walletOf(findPlayer(s, pid))[k] > 0)) return "You don't have a $" + d + ' bill.';
+    return { k: k, denom: d };
+  };
+  V.tidyBills = function (s, pid) {
+    var e = walletCheck(s, pid); if (e) return e;
+    var p = findPlayer(s, pid), have = walletOf(p), want = billsFor(cashOf(p));
+    for (var k = 0; k < NB; k++) if (have[k] !== want[k]) return {};
+    return 'Your bills are already as few as they can be.';
   };
   V.endGame = function (s, pid, a) {
     var r = a.reason == null ? 'manual' : a.reason;
@@ -642,6 +776,9 @@
         return false;
       case 'proposeTrade': return someTrade(s, pid) !== null;
       case 'respondTrade': return !isErr(V.respondTrade(s, pid, { accept: false }));
+      case 'breakBill':
+        for (var b = 1; b < NB; b++) if (!isErr(V.breakBill(s, pid, { denom: DENOMS[b] }))) return true;
+        return false;
       default: return !isErr(V[type](s, pid, {}));
     }
   }
@@ -698,10 +835,11 @@
   }
   // Make o.from pay o.amount to o.to (null = bank). If they can't, open the debt phase.
   // Returns true when the flow is suspended (phase 'debt').
+  // Every rent, tax, fine and card payment is handed over by the payer (payDebt), so the flow always pauses here;
+  // a payer who can't cover it raises cash or goes bankrupt from the same phase.
   function charge(S, o) {
     if (!(o.amount > 0)) return false;
     var p = findPlayer(S, o.from);
-    if (p.cash >= o.amount) { pay(S, o.from, o.to, o.amount, o.text, o.pot); return false; }
     var cr = o.to ? findPlayer(S, o.to) : null;
     var resume = o.resume || { k: 'end' };
     resume.text = o.text || null;
@@ -710,7 +848,7 @@
     S.pending = null;
     S.debt = { pid: p.id, amount: o.amount, creditor: o.to || null, creditors: [], reason: o.reason, resume: resume };
     log(S, p.name + ' owes ' + money(o.amount) + ' (' + o.reason + ')' + (cr ? ' to ' + cr.name : '') +
-      ' but has only ' + money(p.cash) + ' — raise cash or declare bankruptcy.');
+      (p.cash >= o.amount ? '.' : ' but has only ' + money(p.cash) + ' — raise cash or declare bankruptcy.'));
     return true;
   }
   function advance(S, p, steps) {
@@ -959,11 +1097,6 @@
     var others = activeOthers(S, p.id);
     if (!others.length || !(amount > 0)) return false;
     var total = amount * others.length;
-    if (p.cash >= total) {
-      others.forEach(function (q) { pay(S, p.id, q.id, amount, null); });
-      log(S, p.name + ' paid ' + money(amount) + ' to each player (' + money(total) + ' in all).');
-      return false;
-    }
     S.phase = 'debt';
     S.pending = null;
     S.debt = {
@@ -972,8 +1105,8 @@
       reason: money(amount) + ' to each player',
       resume: { k: 'end', text: p.name + ' paid ' + money(amount) + ' to each player.' }
     };
-    log(S, p.name + ' owes ' + money(total) + ' (' + money(amount) + ' to each player) but has only ' +
-      money(p.cash) + ' — raise cash or declare bankruptcy.');
+    log(S, p.name + ' owes ' + money(total) + ' (' + money(amount) + ' to each player)' + (p.cash >= total ? '.'
+      : ' but has only ' + money(p.cash) + ' — raise cash or declare bankruptcy.'));
     return true;
   }
   // Each pid in queue pays `amount` to toId, in order; may suspend on a debtor.
@@ -1036,12 +1169,15 @@
 
   // ------------------------------------------------------------------ action executors (on the clone S)
   var X = {};
-  X.roll = function (S, pid) {
+  X.roll = function (S, pid, v) {
     var p = findPlayer(S, pid);
     S.canRollAgain = false;
-    var a = die(S), b = die(S), total = a + b, dbl = a === b;
+    var sk = v && v.skill, dd = throwDice(S, sk);
+    var a = dd[0], b = dd[1], total = a + b, dbl = a === b;
     S.dice = [a, b];
-    ev(S, { type: 'dice', pid: pid, d: [a, b] });
+    var de = { type: 'dice', pid: pid, d: [a, b] };
+    if (sk) { de.power = sk.power; de.spin = sk.spin; }
+    ev(S, de);
     if (p.inJail) {
       S.doublesCount = 0;
       if (dbl) {
@@ -1208,9 +1344,15 @@
     ev(S, { type: 'trade', from: T.from, to: T.to, result: 'cancelled' });
     log(S, findPlayer(S, pid).name + ' withdrew the trade offer.');
   };
-  X.payDebt = function (S, pid) {
+  X.payDebt = function (S, pid, v) {
     var d = S.debt, r = d.resume || { k: 'end' };
     S.debt = null;
+    var p = findPlayer(S, pid), have = walletOf(p), give = v.give, handed = billsTotal(give);
+    subBills(have, give);
+    var change = billsFor(handed - d.amount);
+    addBills(have, change);
+    p.bills = have;
+    ev(S, { type: 'handover', pid: pid, to: d.creditor == null ? null : d.creditor, amount: d.amount, bills: give, change: change });
     if (d.creditor === 'many') {
       d.creditors.forEach(function (c) {
         var q = findPlayer(S, c.pid);
@@ -1232,6 +1374,18 @@
     if (curPlayer(S).id === pid) nextTurn(S); else resume(S, d.resume);
   };
   X.endGame = function (S, pid, a) { endByNetWorth(S, a.reason); };
+  X.breakBill = function (S, pid, v) {
+    var p = findPlayer(S, pid), b = walletOf(p);
+    b[v.k] -= 1;
+    addBills(b, BREAKS[v.denom]);
+    p.bills = b;
+    ev(S, { type: 'bills', pid: pid, broke: v.denom });
+  };
+  X.tidyBills = function (S, pid) {
+    var p = findPlayer(S, pid);
+    p.bills = billsFor(cashOf(p));
+    ev(S, { type: 'bills', pid: pid, tidy: true });
+  };
 
   // Normalise states created by older builds / remote views before mutating.
   function ensureFields(S) {
@@ -1266,6 +1420,7 @@
       S.events = [];
       S.seq = (S.seq | 0) + 1;
       X[action.type](S, pid, v);
+      syncBills(S);
       return { ok: true, state: S };
     } catch (err) {
       return { ok: false, error: 'Engine error: ' + ((err && err.message) || String(err)) };
@@ -1312,7 +1467,8 @@
         cash: startCash, pos: 0,
         inJail: false, jailTurns: 0,
         jailCards: [],
-        bankrupt: false
+        bankrupt: false,
+        bills: startWallet(startCash)
       });
     });
     OWNABLE.forEach(function (i) { S.props[i] = { owner: null, houses: 0, mortgaged: false }; });
@@ -1342,6 +1498,13 @@
   function none() { return null; }
   function emptyList() { return []; }
   CHI.Engine = {
+    DENOMS: DENOMS.slice(),
+    billsFor: billsFor,
+    billsTotal: billsTotal,
+    pickBills: pickBills,
+    walletOf: walletOf,
+    handProblem: handProblem,
+    BREAKS: BREAKS,
     createGame: createGame,
     applyAction: applyAction,
     legal: safe(legal, emptyList),

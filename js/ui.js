@@ -26,7 +26,7 @@
   var ONLINE_HOST = 'chicago-opoly.vercel.app';           // where the online-capable copy of the game is served
   var LINE_COLORS = { 5: '#0c2233', 15: '#e4002b', 25: '#1d8fd6', 35: '#8a6a2f' };
   var SOFT = { Andersonville: 'Ander­son­ville', Streeterville: 'Streeter­ville', Wrigleyville: 'Wrigley­ville',
-    Ravenswood: 'Ravens­wood', Neighborhood: 'Neighbor­hood', Millennium: 'Millen­nium', Magnificent: 'Magnif­icent' };
+    Ravenswood: 'Ravens­wood', Community: 'Commu­nity', Millennium: 'Millen­nium', Magnificent: 'Magnif­icent' };
 
   // The game title lives in exactly one place: CHI.DATA.TITLE.
   function TITLE() { return String((CHI.DATA && CHI.DATA.TITLE) || ''); }
@@ -188,17 +188,14 @@
   var GLYPH = {
     bolt: '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M27 3L9 27h13l-4 18 21-27H25z" fill="#f5c518" stroke="' + INK + '" stroke-width="2.4" stroke-linejoin="round"/></svg>',
     drop: '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 4C18 14 10 21 10 30a14 14 0 0 0 28 0c0-9-8-16-14-26z" fill="' + CITY_BLUE + '" stroke="' + INK + '" stroke-width="2.4"/><path d="M17 30a7 7 0 0 0 5 7" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/></svg>',
-    gust: '<svg viewBox="0 0 64 48" aria-hidden="true" fill="none" stroke-linecap="round">' +
-      '<path d="M6 17h30a8 8 0 1 0-8-8" stroke="#ffffff" stroke-width="4.6"/>' +
-      '<path d="M6 28h42a8 8 0 1 1-8 8" stroke="#ffffff" stroke-width="4.6"/>' +
-      '<path d="M12 39h14" stroke="#ffffff" stroke-width="4.6"/></svg>',
-    twoflat: '<svg viewBox="0 0 48 52" aria-hidden="true">' +
-      '<rect x="8" y="10" width="32" height="36" fill="#c4643d" stroke="' + INK + '" stroke-width="2.2"/>' +
-      '<rect x="6" y="6" width="36" height="5" fill="' + INK + '"/>' +
-      '<rect x="12.5" y="15" width="8" height="9" fill="#ffe7a6" stroke="' + INK + '" stroke-width="1.6"/><rect x="27.5" y="15" width="8" height="9" fill="#ffe7a6" stroke="' + INK + '" stroke-width="1.6"/>' +
-      '<rect x="12.5" y="28" width="8" height="9" fill="#ffe7a6" stroke="' + INK + '" stroke-width="1.6"/>' +
-      '<rect x="27.5" y="30" width="8" height="16" fill="' + INK + '"/>' +
-      '<path d="M24 46h16v2.5H22z" fill="' + INK + '"/></svg>',
+    gust: '<svg viewBox="0 0 64 48" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">' +   // Chance: a question mark
+      '<path d="M22 15a10 9 0 1 1 14 8c-3 2-4 4-4 8" stroke="#ffffff" stroke-width="6"/>' +
+      '<circle cx="32" cy="42" r="3.6" fill="#ffffff" stroke="none"/></svg>',
+    twoflat: '<svg viewBox="0 0 48 52" aria-hidden="true">' +   // Community Chest: a treasure chest
+      '<path d="M7 22c0-9 7-13 17-13s17 4 17 13z" fill="#c4643d" stroke="' + INK + '" stroke-width="2.2" stroke-linejoin="round"/>' +
+      '<rect x="7" y="22" width="34" height="22" rx="2" fill="#a9512f" stroke="' + INK + '" stroke-width="2.2"/>' +
+      '<path d="M7 29h34M15 10v34M33 10v34" stroke="#f5c518" stroke-width="2.4"/>' +
+      '<rect x="20.5" y="25" width="7" height="9" rx="1.5" fill="#f5c518" stroke="' + INK + '" stroke-width="1.6"/></svg>',
     courthouse: '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 4L5 14h38z" fill="' + CITY_BLUE + '" stroke="' + INK + '" stroke-width="2.2" stroke-linejoin="round"/>' +
       '<rect x="7" y="14" width="34" height="4" fill="' + INK + '"/><path d="M11 19v17M19 19v17M29 19v17M37 19v17" stroke="' + INK + '" stroke-width="3.4"/>' +
       '<rect x="6" y="36" width="36" height="4" fill="' + INK + '"/><rect x="3" y="41" width="42" height="4" rx="1" fill="' + INK + '"/></svg>',
@@ -664,6 +661,10 @@
     doc.addEventListener('click', walkClick, true);
     doc.addEventListener('keyup', function (e) { if (e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter') { if (G.shake && G.shake.src === 'key') e.preventDefault(); throwHeld('key'); } });
     doc.addEventListener('pointerup', function () { throwHeld('pointer'); }, true);
+    doc.addEventListener('pointermove', function (e) {
+      var s = G.shake;
+      if (s && !s.released && s.src === 'pointer' && s.x0 !== null && !s.keySpin) s.spin = Math.max(-1, Math.min(1, Math.round((e.clientX - s.x0) / 90 * 10) / 10));
+    }, true);
     doc.addEventListener('pointercancel', function () { throwHeld('pointer'); }, true);
     root.addEventListener('blur', function () { throwHeld('key'); throwHeld('pointer'); });
     applyView();
@@ -1155,6 +1156,8 @@
       render: function (body) {
         var items = [
           ['Get around', 'Roll two dice and move clockwise. Pass GO to collect ' + money(go) + '. Doubles roll again — but three doubles in a row sends you to jail.'],
+          ['Throw with feel', 'Hold Roll (or Space) and let go as the power meter swings: a soft throw leans low, a hard one leans high. Slide sideways, or tap ← →, for spin: topspin makes doubles a bit likelier, backspin a bit rarer. It only nudges the dice.'],
+          ['Pay in cash', 'Rent, taxes and fines are yours to hand over: pick bills from your wallet, or let it count them for you. Change comes back from the bank. Money you’re owed lands by itself.'],
           ['Buy the blocks', 'Land on an unowned neighborhood, transit line or utility to buy it at its price. Pass, and it goes to auction for everyone.'],
           ['Collect rent', 'Anyone landing on your property pays you rent. Own a full colour set to double the base rent and start building.'],
           ['Build the skyline', 'Build houses evenly across a set; four houses on every lot unlock a hotel. The bank has a limited supply.'],
@@ -1169,7 +1172,7 @@
           grid.appendChild(h('div', { class: 'howto-item' }, h('span', { class: 'howto-n', text: String(i + 1) }), h('div', null, h('h3', { text: it[0] }), h('p', { text: it[1] }))));
         });
         body.appendChild(grid);
-        var keys = [['Space / Enter', 'Roll (hold to shake), or end your turn'], ['WASD / Arrows', 'After your roll, step your token along the board'], ['V', 'Switch between the 3D table and the flat board'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
+        var keys = [['Space / Enter', 'Roll (hold to shake, let go on the power you want), or end your turn'], ['← → while holding', 'Add spin to the throw'], ['WASD / Arrows', 'After your roll, step your token along the board'], ['V', 'Switch between the 3D table and the flat board'], ['B', 'Buy'], ['A', 'Auction'], ['M', 'Manage properties'], ['T', 'Trade'], ['Esc', 'Close a dialog']];
         var kt = h('div', { class: 'keys' }, h('h3', null, icon('keyboard'), 'Keyboard'));
         keys.forEach(function (k) { kt.appendChild(h('div', { class: 'key-row' }, h('kbd', { text: k[0] }), h('span', { text: k[1] }))); });
         body.appendChild(kt);
@@ -1369,6 +1372,12 @@
     o.appendChild(G.el.flickHint);
     G.el.walkHint = h('div', { class: 'walk-hint', 'aria-live': 'polite' });
     o.appendChild(G.el.walkHint);
+    G.el.tmFill = h('i', { class: 'tm-fill' });
+    G.el.tmDot = h('i', { class: 'tm-dot' });
+    G.el.throwMeter = h('div', { class: 'tmeter', 'aria-hidden': 'true' },
+      h('div', { class: 'tm-row' }, h('span', { class: 'tm-l', text: 'Soft' }), h('span', { class: 'tm-bar' }, G.el.tmFill), h('span', { class: 'tm-l', text: 'Hard' })),
+      h('div', { class: 'tm-row' }, h('span', { class: 'tm-l', text: 'Back' }), h('span', { class: 'tm-track' }, h('i', { class: 'tm-mid' }), G.el.tmDot), h('span', { class: 'tm-l', text: 'Top' })));
+    o.appendChild(G.el.throwMeter);
     G.el.stage = h('div', { class: 'stage' });
     o.appendChild(G.el.stage);
     G.el.cardLayer = h('div', { class: 'card-layer' });
@@ -1502,10 +1511,31 @@
     return { x: s.x - dy / l * side, y: s.y + dx / l * side, yaw: (k ? 14 : -11) };
   }
   // ---- hold to shake
-  function startShake(pid, src) {
+  // The power meter swings soft -> hard -> soft while the dice are held; spin comes from sliding sideways
+  // (or the arrow keys). Both are sent with the roll and only nudge the odds (see the engine).
+  function shakePower(s) { var ph = ((Date.now() - s.t0) / 1500) % 1; return ph < 0.5 ? ph * 2 : 2 - ph * 2; }
+  function meterTick() {
+    var s = G.shake, m = G.el.throwMeter;
+    if (!s || !m) { if (m) m.classList.remove('on'); return; }
+    var pw = s.released ? (s.skill ? s.skill.power : shakePower(s)) : shakePower(s), sp = s.released && s.skill ? s.skill.spin : (s.spin || 0);
+    if (s.src === 'flick' && !s.released) pw = 0.5;
+    G.el.tmFill.style.width = Math.round(pw * 100) + '%';
+    G.el.tmDot.style.left = Math.round((sp + 1) * 50) + '%';
+    m.classList.toggle('locked', !!s.released);
+    if (!s.released) requestAnimationFrame(meterTick);
+  }
+  function addSpin(d) {
+    var s = G.shake;
+    if (!s || s.released) return false;
+    s.spin = Math.max(-1, Math.min(1, Math.round(((s.spin || 0) + d) * 10) / 10));
+    s.keySpin = true;
+    return true;
+  }
+  function startShake(pid, src, x0) {
     if (!G.el.dice || G.shake || reduced()) return;
     var wraps = G.el.dice.querySelectorAll('.die-wrap');
-    G.shake = { pid: pid, src: src, t0: Date.now(), released: false, anims: [] };
+    G.shake = { pid: pid, src: src, t0: Date.now(), released: false, anims: [], spin: 0, x0: typeof x0 === 'number' ? x0 : null };
+    if (G.el.throwMeter && src !== 'flick') { G.el.throwMeter.classList.add('on'); requestAnimationFrame(meterTick); }
     G.el.dice.classList.remove('idle');
     G.el.dice.classList.add('in-hand');
     [].forEach.call(wraps, function (w, k) {
@@ -1535,7 +1565,12 @@
     var s = G.shake;
     if (!s || s.released) return null;
     s.released = true;
-    s.power = s.flickPower || Math.max(0.25, Math.min(1, (Date.now() - s.t0) / 1400));
+    var r2 = function (x) { return Math.round(x * 100) / 100; };
+    if (s.src === 'flick') s.skill = { power: r2(Math.max(0, Math.min(1, ((s.flickPower || 0.6) - 0.3) / 0.7))), spin: r2(s.flickSpin || 0) };
+    else if (Date.now() - s.t0 >= 220 || s.keySpin) s.skill = { power: r2(shakePower(s)), spin: r2(s.spin || 0) };
+    else s.skill = null;                                   // a quick tap is a plain, fair throw
+    s.power = s.skill ? 0.3 + 0.7 * s.skill.power : (s.flickPower || 0.6);
+    meterTick();
     clearTimeout(s.safety);
     s.safety = setTimeout(function () { endShake(true); }, 7000);      // the roll never came (refused, or lost)
     return s;
@@ -1545,17 +1580,18 @@
     if (!s) return;
     G.shake = null;
     clearInterval(s.sound); clearTimeout(s.safety);
+    if (G.el.throwMeter) { var tm = G.el.throwMeter; setTimeout(function () { if (!G.shake) tm.classList.remove('on', 'locked'); }, backToRest ? 0 : 700); }
     s.anims.forEach(function (a) { try { a.cancel(); } catch (e) { /* ignore */ } });
     if (G.el.dice) G.el.dice.classList.remove('in-hand');
     if (backToRest) placeDiceStatic();
   }
   // ---- the throw
-  function animDice(d, mode, pid) {
+  function animDice(d, mode, pid, evPower) {
     if (!G.el.dice || !d || d.length !== 2) return Promise.resolve();
     var wraps = G.el.dice.querySelectorAll('.die-wrap');
     G.el.dice.classList.remove('idle');
     G.el.dice.setAttribute('aria-label', 'Dice show ' + d[0] + ' and ' + d[1]);
-    var held = G.shake, power = held && held.power ? held.power : 0.6;
+    var held = G.shake, power = held && held.power ? held.power : (typeof evPower === 'number' ? 0.3 + 0.7 * evPower : 0.6);
     if (held) endShake(false);
     if (mode === 'skip' || reduced()) {
       if (mode !== 'skip') SFX.play('clack');
@@ -2125,7 +2161,7 @@
   }
   function walkKey(e) {
     var d = WALK_KEYS[e.key];
-    if (!d) return;
+    if (!d || (G.shake && !G.shake.released)) return;      // while the dice are held, ← → add spin instead
     var t = e.target, tag = t && t.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable) || e.ctrlKey || e.metaKey || e.altKey) return;
     var w = G.walk;
@@ -2168,6 +2204,8 @@
     G.el.actions = h('div', { class: 'actions' });
     G.el.subActions = h('div', { class: 'sub-actions' });
     side.appendChild(h('section', { class: 'card turn-card', 'aria-label': 'Turn' }, G.el.banner, G.el.auto, G.el.actions, G.el.subActions));
+    G.el.wallet = h('section', { class: 'card wallet-card', 'aria-label': 'Wallet', hidden: true });
+    side.appendChild(G.el.wallet);
     G.el.plist = h('div', { class: 'plist' });
     side.appendChild(h('section', { class: 'card players-card', 'aria-label': 'Players' }, G.el.plist));
     G.el.logTabs = h('div', { class: 'log-tabs' });
@@ -2202,6 +2240,7 @@
         s = st.auction && SPACES[st.auction.idx];
         return ctlActor ? 'Your bid for ' + (s ? s.name : 'the property') : 'Auction for ' + (s ? s.name : 'a property') + ' — ' + (ap ? ap.name : '') + ' to bid';
       case 'debt':
+        if (ap && st.debt && ap.cash >= st.debt.amount) return ctlActor ? 'Hand over ' + money(st.debt.amount) + ' to ' + creditorName(st, st.debt) : ap.name + ' is paying ' + money(st.debt.amount) + ' to ' + creditorName(st, st.debt);
         return ctlActor ? 'Raise ' + money(st.debt && st.debt.amount) + ' to pay ' + creditorName(st, st.debt) : (ap ? ap.name : '') + ' must raise ' + money(st.debt && st.debt.amount);
       case 'buy':
         s = st.pending && SPACES[st.pending.idx];
@@ -2220,6 +2259,7 @@
     guard('head', function () { renderHead(st, ctx); });
     guard('banner', function () { renderBanner(st); });
     guard('actions', function () { renderActions(st); });
+    guard('wallet', function () { renderWallet(st); });
     guard('players', function () { renderPlayers(st); });
     guard('log', function () { renderLog(st, ctx); });
   }
@@ -2313,7 +2353,7 @@
     b.title = 'Hold to shake, let go to throw';
     b.addEventListener('pointerdown', function (e) {
       if (e.button !== 0 || G.busy || G.animating || b.disabled) return;
-      startShake(actor, 'pointer');
+      startShake(actor, 'pointer', e.clientX);
     });
     return b;
   }
@@ -2360,7 +2400,11 @@
     if (e.type === 'pointercancel') { endShake(true); setFlick(G.flickActor); return; }
     var a = f.pts[0], dist = Math.sqrt(Math.pow(e.clientX - a.x, 2) + Math.pow(e.clientY - a.y, 2));
     var speed = dist / Math.max(16, Date.now() - a.t);                // px per ms over the last tenth of a second
-    if (G.shake && G.shake.src === 'flick') { G.shake.flickPower = Math.max(0.3, Math.min(1, 0.3 + speed / 2.4)); throwHeld('flick'); return; }
+    if (G.shake && G.shake.src === 'flick') {
+      G.shake.flickPower = Math.max(0.3, Math.min(1, 0.3 + speed / 2.4));
+      G.shake.flickSpin = Math.max(-1, Math.min(1, (e.clientX - a.x) / Math.max(30, dist) * 1.2));   // a sideways flick spins
+      throwHeld('flick'); return;
+    }
     if (legal(G.state, f.pid).indexOf('roll') >= 0) act(f.pid, { type: 'roll' });   // reduced motion: no shake, just roll
   }
   function throwHeld(src) {
@@ -2370,13 +2414,51 @@
     G.shakeThrownAt = Date.now();
     var L = legal(G.state, pid);
     if (L.indexOf('roll') < 0 || G.busy || G.animating) { endShake(true); return; }
-    act(pid, { type: 'roll' });
+    var a = { type: 'roll' }, sk = G.shake && G.shake.skill;
+    if (sk) { a.power = sk.power; a.spin = sk.spin; }
+    act(pid, a);
   }
   function act(pid, action) {
     if (!pid || !action) return;
     if (G.busy) { toast('Hang on — waiting for the host…', 'info'); return; }
     if (G.animating) return;
     fire('onAction', pid, action);
+  }
+  // Your own bills (whoever is playing at this screen): tap a bill to break it at the bank, Tidy swaps the
+  // whole wallet for the fewest bills, and the sort order is remembered on this device.
+  function renderWallet(st) {
+    var el = G.el.wallet;
+    if (!el) return;
+    var vp = viewerPid(st), p = playerOf(st, vp);
+    var show = !!(p && !p.bankrupt && isCtl(vp) && exactFor(st, vp) && st.phase !== 'gameOver');
+    el.hidden = !show;
+    if (!show) { clear(el); return; }
+    var w = walletOf(p), fk = doc.activeElement && el.contains(doc.activeElement) ? doc.activeElement.getAttribute('data-fk') : null;
+    clear(el);
+    var L = legal(st, vp), canBreak = L.indexOf('breakBill') >= 0, canTidy = L.indexOf('tidyBills') >= 0;
+    var low = store.get('wct.billsort') === 'low';
+    el.appendChild(h('div', { class: 'wallet-head' },
+      h('span', { class: 'mini-h', text: (humansHere() > 1 ? p.name + '’s' : 'Your') + ' wallet' }), h('b', { class: 'wallet-tot', text: money(sumBills(w)) }),
+      h('span', { class: 'wallet-btns' },
+        h('button', { class: 'btn ghost xs', type: 'button', 'data-fk': 'w-sort', title: 'Sort the bills', onclick: function () { store.set('wct.billsort', low ? 'high' : 'low'); renderWallet(G.state); } }, low ? '$1 first' : '$500 first'),
+        (function () {
+          var b = h('button', { class: 'btn ghost xs', type: 'button', 'data-fk': 'w-tidy', title: canTidy ? 'Swap for the fewest bills' : 'Already as few bills as can be',
+            onclick: function () { if (!G.busy && !G.animating) act(vp, { type: 'tidyBills' }); } }, 'Tidy');
+          if (!canTidy) { b.disabled = true; b.setAttribute('data-off', '1'); }
+          return b;
+        })())));
+    var row = h('div', { class: 'wallet-row' });
+    billOrder().forEach(function (k) {
+      var v = DEN[k], n = w[k];
+      if (!n) return;
+      var br = v > 1 && canBreak;
+      row.appendChild(billStack(v, n, br ? { onClick: function () { act(vp, { type: 'breakBill', denom: v }); }, title: 'Break a $' + v + ' into ' + BREAK_TXT[v], label: 'Break a $' + v + ' bill (you have ' + n + ')', fk: 'w-' + v }
+        : { title: v > 1 ? 'Break bills when no trade is waiting' : '$1 bills' }));
+    });
+    if (!row.children.length) row.appendChild(h('span', { class: 'wallet-empty', text: 'Empty' }));
+    el.appendChild(row);
+    if (canBreak) el.appendChild(h('p', { class: 'wallet-hint', text: 'Tap a bill to break it into smaller ones.' }));
+    if (fk) refocus(el, fk);
   }
   function renderActions(st) {
     var box = G.el.actions, sub = G.el.subActions, ae = doc.activeElement;
@@ -2408,8 +2490,8 @@
       if (has('useJailCard')) box.appendChild(actBtn('Use jail card', 'secondary', null, function () { act(actor, { type: 'useJailCard' }); }, 'card'));
       if (st.phase === 'auction') box.appendChild(h('p', { class: 'hint-line' }, icon('info'), h('span', { text: 'Bid or pass in the auction panel on the board.' })));
       if (st.phase === 'debt' && st.debt && st.debt.pid === actor) {
-        box.appendChild(actBtn('Pay ' + money(st.debt.amount), 'primary', null, function () { act(actor, { type: 'payDebt' }); }, 'coin',
-          has('payDebt') ? null : { disabled: true, title: 'Raise more cash first' }));
+        box.appendChild(actBtn((has('payDebt') ? 'Count out ' : 'Pay ') + money(st.debt.amount), has('payDebt') ? 'secondary' : 'primary', null, function () { act(actor, { type: 'payDebt' }); }, 'coin',
+          has('payDebt') ? { title: 'Hand over the fewest bills that cover it — or pick your own bills on the board' } : { disabled: true, title: 'Raise more cash first' }));
         if (has('bankrupt')) box.appendChild(actBtn('Declare bankruptcy', 'danger', null, function () { askBankrupt(actor); }));
       }
       if (st.trade && st.trade.to === actor) box.appendChild(h('p', { class: 'hint-line' }, icon('trade'), h('span', { text: 'Review the offer on the board.' })));
@@ -2624,6 +2706,28 @@
     return h('div', { class: 'bill', 'aria-hidden': 'true', style: { '--bc': b.c } },
       h('span', { class: 'bill-s', html: GLYPH.redstar }), h('span', { class: 'bill-v', text: '$' + b.v }), h('span', { class: 'bill-s', html: GLYPH.redstar }));
   }
+  // ---------------------------------------------------------------- paper money in hand
+  var DEN = [1, 5, 10, 20, 50, 100, 500];
+  function billOf(v) { for (var i = 0; i < BILLS.length; i++) if (BILLS[i].v === v) return BILLS[i]; return BILLS[BILLS.length - 1]; }
+  function walletOf(p) {
+    var w = p ? ecall('walletOf', [p], null) : null;
+    return Array.isArray(w) && w.length === DEN.length ? w.slice() : DEN.map(function () { return 0; });
+  }
+  function sumBills(b) { var t = 0; for (var k = 0; k < DEN.length; k++) t += (b[k] | 0) * DEN[k]; return t; }
+  function billOrder() { var o = [0, 1, 2, 3, 4, 5, 6]; return store.get('wct.billsort') === 'low' ? o : o.reverse(); }
+  var BREAK_TXT = { 5: 'five $1s', 10: 'two $5s', 20: 'two $10s', 50: 'two $20s and a $10', 100: 'two $50s', 500: 'five $100s' };
+  // a little stack of one denomination, with a count; onClick makes it a button
+  function billStack(v, n, opts) {
+    opts = opts || {};
+    var pile = h('span', { class: 'bstack-pile' });
+    for (var k = 0; k < Math.min(n, 3); k++) { var b = billNode(billOf(v)); b.classList.add('mini'); b.style.setProperty('--k', k); pile.appendChild(b); }
+    var kids = [pile, h('span', { class: 'bstack-n', text: '×' + n })];
+    if (!opts.onClick) return h('span', { class: 'bstack', title: opts.title || '' }, kids);
+    var btn = h('button', { class: 'bstack', type: 'button', title: opts.title || '', 'aria-label': opts.label || ('$' + v + ' bills: ' + n), 'data-fk': opts.fk || ('bs-' + v),
+      onclick: function () { if (G.busy || G.animating) return; opts.onClick(); } }, kids);
+    if (opts.disabled) { btn.disabled = true; btn.setAttribute('data-off', '1'); }
+    return btn;
+  }
   function hasMoneyEvents(st) {
     return (st.events || []).some(function (ev) {
       return ev && (ev.type === 'pay' || ev.type === 'passGo' || ev.type === 'buy' || ev.type === 'build' || ev.type === 'sell' || ev.type === 'mortgage' || (ev.type === 'auctionEnd' && ev.winner));
@@ -2639,10 +2743,25 @@
     var mode = backlogMode();
     if (mode === 'skip' || reduced() || !G.el.fx) return;
     var K = paceK(mode), list = [];
-    var add = function (amount, from, to) { if (amount > 0 && from && to && list.length < 6) list.push({ amount: amount, from: from, to: to }); };
+    var add = function (amount, from, to, bills) { if (amount > 0 && from && to && list.length < 6) list.push({ amount: amount, from: from, to: to, bills: bills }); };
+    // a hand-over flies the very bills that were handed over (and the change comes back)
+    var hand = null;
+    (st.events || []).forEach(function (ev) { if (ev && ev.type === 'handover' && ev.to !== 'many') hand = ev; });
     (st.events || []).forEach(function (ev) {
       if (!ev) return;
       var g, mv;
+      if (hand && ev.type === 'pay' && ev.from === hand.pid && ev.amount === hand.amount) {
+        var dest = ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()), src = cashSpot(hand.pid), handed = [];
+        DEN.forEach(function (v, k) { for (var n = 0; n < (hand.bills[k] | 0) && handed.length < 8; n++) handed.unshift(billOf(v)); });
+        add(ev.amount, src, dest, handed);
+        if (sumBills(hand.change || []) > 0) {
+          var back = [];
+          DEN.forEach(function (v, k) { for (var n = 0; n < (hand.change[k] | 0) && back.length < 6; n++) back.unshift(billOf(v)); });
+          add(sumBills(hand.change), bankSpot(), src, back);
+        }
+        hand = null;
+        return;
+      }
       switch (ev.type) {
         case 'pay':
           add(ev.amount, ev.from ? cashSpot(ev.from) : (ev.pot ? potSpot() : bankSpot()), ev.to ? cashSpot(ev.to) : (ev.toPot ? potSpot() : bankSpot()));
@@ -2666,7 +2785,7 @@
     });
     list.forEach(function (f, n) {
       var start = n * 170 * K;
-      billsFor(f.amount).forEach(function (b, k) {
+      (f.bills && f.bills.length ? f.bills : billsFor(f.amount)).forEach(function (b, k) {
         var jx = (k - 1) * 4, jy = -k * 3;
         fly(billNode(b), { x: f.from.x + jx, y: f.from.y + jy }, { x: f.to.x, y: f.to.y }, {
           dur: Math.round(600 * K), delay: Math.round(start + k * 65 * K), r0: -14 + k * 6, r1: 8 - k * 5, s0: 0.92, s1: 0.7 });
@@ -3119,7 +3238,7 @@
       parking: o.freeParking ? 'Land here to scoop the jackpot: ' + money(st.pot || 0) + ' right now.' : 'A free rest stop. Nothing happens here.',
       gotojail: 'Go directly to jail. Do not pass GO, do not collect ' + money(RULES.goSalary || 200) + '.',
       chance: 'Draw a ' + DECK_NAMES.chance + ' card. It might move you across the city, pay you, or cost you.',
-      chest: 'Draw a ' + DECK_NAMES.chest + ' card. Neighborhood news: refunds, bills and the odd windfall.',
+      chest: 'Draw a ' + DECK_NAMES.chest + ' card: refunds, bills and the odd windfall.',
       tax: 'Pay ' + money(s.amount) + ' to the bank' + (o.freeParking ? ' — it goes into the Free Parking jackpot.' : '.')
     }[s.type] || '';
     var here = st.players.filter(function (p) { return !p.bankrupt && p.pos === i; });
@@ -3491,11 +3610,48 @@
     },
     debt: function () {
       var el = h('div', { class: 'panel stage-panel debt-panel', role: 'region', 'aria-label': 'Money owed' });
-      return { el: el, update: function (st) {
+      var tray = null, trayKey = null, self;
+      function redraw() { if (G.state && G.state.debt) { var fk = doc.activeElement && el.contains(doc.activeElement) ? doc.activeElement.getAttribute('data-fk') : null; self.update(G.state); if (fk) refocus(el, fk); } }
+      // The payer counts the money out: tap bills in the wallet to put them on the tray, tap the tray to take
+      // one back. Hand over needs enough and no bill to spare; the bank gives the change.
+      function handOver(st, d, p) {
+        var w = walletOf(p), k, key = d.pid + '|' + d.amount + '|' + (d.reason || '') + '|' + (d.creditor || '');
+        if (trayKey !== key || !tray) { tray = DEN.map(function () { return 0; }); trayKey = key; }
+        for (k = 0; k < DEN.length; k++) tray[k] = Math.max(0, Math.min(tray[k], w[k]));
+        var tot = sumBills(tray), prob = tot >= d.amount ? ecall('handProblem', [w, tray, d.amount], null) : null;
+        el.appendChild(h('div', { class: 'kicker' }, icon('coin'), h('span', { text: 'Pay up' })));
+        el.appendChild(h('div', { class: 'debt-big' }, h('b', { text: money(d.amount) }), h('span', { text: ' to ' + creditorName(st, d) })));
+        if (d.reason) el.appendChild(h('p', { class: 'debt-why', text: String(d.reason) }));
+        var wr = h('div', { class: 'wallet-row pick' });
+        billOrder().forEach(function (k2) {
+          var left = w[k2] - tray[k2];
+          if (left > 0) wr.appendChild(billStack(DEN[k2], left, { onClick: function () { tray[k2]++; redraw(); }, title: 'Hand over a $' + DEN[k2], label: 'Add a $' + DEN[k2] + ' bill (' + left + ' left)', fk: 'hw-' + DEN[k2] }));
+        });
+        if (!wr.children.length) wr.appendChild(h('span', { class: 'wallet-empty', text: 'All your bills are on the tray' }));
+        el.appendChild(h('div', { class: 'raise-wrap' }, h('span', { class: 'mini-h', text: 'Your wallet — tap a bill to hand it over' }), wr));
+        var tr = h('div', { class: 'wallet-row tray' + (tot ? '' : ' empty') });
+        billOrder().forEach(function (k2) {
+          if (tray[k2] > 0) tr.appendChild(billStack(DEN[k2], tray[k2], { onClick: function () { tray[k2]--; redraw(); }, title: 'Take a $' + DEN[k2] + ' back', label: 'Take back a $' + DEN[k2] + ' bill', fk: 'ht-' + DEN[k2] }));
+        });
+        if (!tot) tr.appendChild(h('span', { class: 'wallet-empty', text: 'Nothing yet' }));
+        var line;
+        if (tot < d.amount) line = h('span', { class: 'mini-h', text: money(tot) + ' of ' + money(d.amount) + ' — ' + money(d.amount - tot) + ' to go' });
+        else if (prob) line = h('span', { class: 'mini-h bad', text: String(prob) });
+        else line = h('span', { class: 'mini-h good', text: tot > d.amount ? money(tot) + ' — you get ' + money(tot - d.amount) + ' back in change' : 'Exactly ' + money(d.amount) });
+        el.appendChild(h('div', { class: 'raise-wrap' }, h('span', { class: 'mini-h', text: 'Handing over' }), tr, line));
+        var ok = tot >= d.amount && !prob;
+        el.appendChild(h('div', { class: 'row-btns' },
+          sbtn(ok ? 'Hand over ' + money(tot) : 'Hand over', 'primary', function () { act(d.pid, { type: 'payDebt', bills: tray.slice() }); }, { fk: 'd-pay', icon: 'coin', disabled: !ok, title: ok ? '' : 'Put enough bills on the tray, with none to spare' }),
+          sbtn('Count it for me', 'secondary', function () { var g = ecall('pickBills', [w, d.amount], null); if (g) { tray = g.slice(); redraw(); } }, { fk: 'd-count' }),
+          tot ? sbtn('Clear', 'ghost', function () { tray = DEN.map(function () { return 0; }); redraw(); }, { fk: 'd-clear' }) : null,
+          sbtn('Manage', 'ghost', function () { openManage(d.pid); }, { fk: 'd-man', icon: 'manage' })));
+      }
+      self = { el: el, update: function (st) {
         clear(el);
         var d = st.debt, p = playerOf(st, d.pid), ctl = isCtl(d.pid);
         if (!p) return;
         var short = Math.max(0, d.amount - p.cash);
+        if (ctl && !short && exactFor(st, p.id)) { handOver(st, d, p); return; }
         el.appendChild(h('div', { class: 'kicker warn' }, icon('warn'), h('span', { text: 'Money owed' })));
         el.appendChild(h('div', { class: 'debt-big' }, h('b', { text: money(d.amount) }), h('span', { text: ' to ' + creditorName(st, d) })));
         if (d.reason) el.appendChild(h('p', { class: 'debt-why', text: String(d.reason) }));
@@ -3522,6 +3678,7 @@
           sbtn('Manage', 'secondary', function () { openManage(d.pid); }, { fk: 'd-man', icon: 'manage' }),
           sbtn('Declare bankruptcy', 'danger', function () { askBankrupt(d.pid); }, { fk: 'd-bk', disabled: L.indexOf('bankrupt') < 0 })));
       } };
+      return self;
     },
     trade: function () {
       var el = h('div', { class: 'panel stage-panel trade-panel', role: 'region', 'aria-label': 'Trade offer' });
@@ -3769,6 +3926,10 @@
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (G.screen !== 'game' || !G.state || G.modals.length || G.hostGoneEl) return;
     var k = e.key;
+    if (G.shake && !G.shake.released && (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'a' || k === 'A' || k === 'd' || k === 'D')) {
+      addSpin(k === 'ArrowRight' || k === 'd' || k === 'D' ? 0.5 : -0.5);
+      e.preventDefault(); e.stopPropagation(); return;
+    }
     if ((k === ' ' || k === 'Enter') && (tag === 'BUTTON' || tag === 'A' || (t && t.getAttribute && t.getAttribute('role') === 'button'))) return;   // native activation
     var st = G.state, actor = mustAct(st), ctl = isCtl(actor), L = ctl ? legal(st, actor) : [];
     var handled = true;
@@ -3980,7 +4141,7 @@
     anim.forEach(function (ev) {
       chain = chain.then(function () {
         var backlog = G.queue.length, mode = backlog > 5 ? 'skip' : backlog > 1 ? 'fast' : 'normal';
-        if (ev.type === 'dice') { if (G.cardPid && G.dismissCard) G.dismissCard(); return animDice(ev.d, mode, ev.pid); }
+        if (ev.type === 'dice') { if (G.cardPid && G.dismissCard) G.dismissCard(); return animDice(ev.d, mode, ev.pid, ev.power); }
         if (ev.type === 'move') return animMove(ev, st, mode);
         return showCard(ev, st, mode);
       }).catch(function (e) { log('animation failed', e); });

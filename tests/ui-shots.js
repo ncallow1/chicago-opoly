@@ -378,7 +378,7 @@ async function runDrive(browser, srv) {
       if (has('bid') && a.high < 160 && r < 0.55) done = await clickBtn('.auction-panel .au-quick .btn', '+$' + (r < 0.3 ? 10 : 50), 'bid');
       if (!done) done = await clickBtn('.auction-panel .btn', 'Pass');
     } else if (info.phase === 'debt') {
-      if (has('payDebt')) done = await clickBtn('.debt-panel .btn', 'Pay $');
+      if (has('payDebt')) { await clickBtn('.debt-panel .btn', 'Count it for me'); done = await clickBtn('.debt-panel .btn', 'Hand over $'); }
       if (!done) done = await clickBtn('.debt-panel .raise .btn', null, 'raise cash');
       if (!done && has('bankrupt')) {
         done = await clickBtn('.debt-panel .btn', 'Declare bankruptcy');

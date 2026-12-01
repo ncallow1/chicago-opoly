@@ -85,7 +85,27 @@ function deepFreeze(x) {
   if (x && typeof x === 'object' && !Object.isFrozen(x)) { Object.freeze(x); Object.keys(x).forEach(k => deepFreeze(x[k])); }
   return x;
 }
+// act() plays one action. When that action leaves a payment the payer can cover (rent, tax, a fine, a card), the
+// payer hands it over with an automatic payDebt, as a quick player would, and the returned state carries both
+// steps' events and log lines (FROM_SEQ), so the older rule tests read as before. act1() never does that.
+const FROM_SEQ = new WeakMap();
 function act(s, pid, action) {
+  const r1 = act1(s, pid, action);
+  let cur = r1, events = r1.events, prev = s, last = action;
+  while (cur.phase === 'debt' && cur.debt && P(cur, cur.debt.pid).cash >= cur.debt.amount &&
+    (prev.phase !== 'debt' || last.type === 'payDebt' || last.type === 'bankrupt')) {
+    prev = cur; last = { type: 'payDebt' };
+    cur = act1(cur, cur.debt.pid, last);
+    events = events.concat(cur.events);
+  }
+  if (cur === r1) return r1;
+  const out = clone(cur);
+  out.events = events;
+  FROM_SEQ.set(out, r1.seq);
+  SEEN.push(out);
+  return out;
+}
+function act1(s, pid, action) {
   const before = JSON.stringify(s);
   const listed = E.legal(s, pid);
   deepFreeze(s);
@@ -113,12 +133,14 @@ function fail(s, pid, action, re) {
 const roll = { type: 'roll' }, endTurn = { type: 'endTurn' };
 const evs = (s, type) => s.events.filter(e => e.type === type);
 function logged(s, re) {
-  const lines = s.log.filter(l => l.seq === s.seq).map(l => l.text);
+  const from = FROM_SEQ.has(s) ? FROM_SEQ.get(s) : s.seq;
+  const lines = s.log.filter(l => l.seq >= from && l.seq <= s.seq).map(l => l.text);
   assert(lines.some(t => (typeof re === 'string' ? t === re : re.test(t))), 'expected a log line ' + re + ' in ' + JSON.stringify(lines));
 }
 const eq = assert.strictEqual, deq = assert.deepStrictEqual;
 const cash = (s, pid) => P(s, pid).cash;
 const pos = (s, pid) => P(s, pid).pos;
+const core = L => L.filter(t => t !== 'breakBill' && t !== 'tidyBills');   // legal() without the wallet actions
 
 // ================================================================ createGame
 test('createGame: seats, starting cash, board, bank, decks, house-rule fields', () => {
@@ -236,17 +258,17 @@ test('read-only helpers never throw on junk states', () => {
 
 test('legal(): lists build/sell/mortgage/unmortgage only when some lot qualifies; whoMustAct precedence', () => {
   const s = game(2);
-  deq(E.legal(s, 'p1'), ['roll', 'proposeTrade', 'endGame']);
-  deq(E.legal(s, 'p2'), ['endGame']);              // endGame is the admin action (documented); nothing else
-  deq(E.legal(s, 'nobody'), ['endGame']);
+  deq(core(E.legal(s, 'p1')), ['roll', 'proposeTrade', 'endGame']);
+  deq(core(E.legal(s, 'p2')), ['endGame']);              // endGame is the admin action (documented); nothing else
+  deq(core(E.legal(s, 'nobody')), ['endGame']);
   own(s, 'p1', 1);
-  deq(E.legal(s, 'p1'), ['roll', 'mortgage', 'proposeTrade', 'endGame']);
+  deq(core(E.legal(s, 'p1')), ['roll', 'mortgage', 'proposeTrade', 'endGame']);
   own(s, 'p1', 3);
-  deq(E.legal(s, 'p1'), ['roll', 'build', 'mortgage', 'proposeTrade', 'endGame']);
+  deq(core(E.legal(s, 'p1')), ['roll', 'build', 'mortgage', 'proposeTrade', 'endGame']);
   setHouses(s, 1, 1);
-  deq(E.legal(s, 'p1'), ['roll', 'build', 'sell', 'proposeTrade', 'endGame']);   // no mortgage with buildings in the set
+  deq(core(E.legal(s, 'p1')), ['roll', 'build', 'sell', 'proposeTrade', 'endGame']);   // no mortgage with buildings in the set
   const m = mortgaged(own(game(2), 'p2', 5), 5);
-  deq(E.legal(m, 'p2'), ['unmortgage', 'endGame']);
+  deq(core(E.legal(m, 'p2')), ['unmortgage', 'endGame']);
   deq(E.manageable(m, 'p2'), { build: [], sell: [], mortgage: [], unmortgage: [5] });
   eq(E.whoMustAct(s), 'p1');
 });
@@ -589,7 +611,7 @@ const CHEST_AT_17 = {     // Ann (just visiting) rolled 3+4 from 10 onto Neighbo
   n10: s => mustCash(s, 1600), n11: s => mustCash(s, 1400), n12: s => mustCash(s, 1450), n13: s => mustCash(s, 1525),
   n14: s => mustCash(s, 1500), n15: s => mustCash(s, 1510), n16: s => mustCash(s, 1600)
 };
-test('Cards: every Windy City and Neighborhood card does what it says', () => {
+test('Cards: every Chance and Community Chest card does what it says', () => {
   deq(Object.keys(CHANCE_AT_7).sort(), D.CARDS.chance.map(c => c.id).sort());
   deq(Object.keys(CHEST_AT_17).sort(), D.CARDS.chest.map(c => c.id).sort());
   [['chance', CHANCE_AT_7, 0], ['chest', CHEST_AT_17, 10]].forEach(([deck, cases, from]) => {
@@ -597,7 +619,7 @@ test('Cards: every Windy City and Neighborhood card does what it says', () => {
       try {
         let s = act(dice(stack(at(game(3), 'p1', from), deck, card.id), 3, 4), 'p1', roll);
         deq(evs(s, 'card'), [{ type: 'card', pid: 'p1', deck, id: card.id }]);
-        deq(s.lastCard, { deck, id: card.id, pid: 'p1', seq: s.seq });
+        deq(s.lastCard, { deck, id: card.id, pid: 'p1', seq: FROM_SEQ.has(s) ? FROM_SEQ.get(s) : s.seq });
         assert(s.log.some(l => l.text.indexOf(card.text) >= 0), 'card text logged');
         if (card.fx.type !== 'jailFree') eq(s.decks[deck].i, 1);
         cases[card.id](s);
@@ -619,7 +641,7 @@ test('Cards: a held Get Out of Jail Free card stays out of the deck, even throug
   let t = giveCard(game(2), 'p2', 'chance');
   t.decks.chance.i = t.decks.chance.order.length;            // deck exhausted
   t = act(dice(t, 3, 4), 'p1', roll);
-  logged(t, 'The Windy City deck was reshuffled.');
+  logged(t, 'The Chance deck was reshuffled.');
   eq(t.decks.chance.order.length, 15); assert(!t.decks.chance.order.includes('w9')); eq(t.decks.chance.i, 1);
   deq(t.decks.chance.order.slice().sort(), D.CARDS.chance.map(c => c.id).filter(id => id !== 'w9').sort());
 });
@@ -1163,6 +1185,130 @@ function walk(seed, steps) {
   }
   return { s, trail };
 }
+// ================================================================ handing money over, paper money, dice skill
+test('Manual paying: rent waits for the payer to hand it over; incoming money lands by itself', () => {
+  let s = act1(dice(own(game(2), 'p2', 3), 1, 2), 'p1', roll);
+  eq(s.phase, 'debt'); deq(s.debt.pid, 'p1'); eq(s.debt.creditor, 'p2'); eq(s.debt.amount, 4);
+  eq(cash(s, 'p1'), 1500); eq(cash(s, 'p2'), 1500);
+  logged(s, 'Ann owes $4 (rent for Pilsen) to Ben.');
+  eq(E.whoMustAct(s), 'p1');
+  fail(s, 'p1', endTurn);
+  fail(s, 'p1', { type: 'bankrupt' }, /enough cash to pay — hand it over/);
+  fail(s, 'p1', { type: 'payDebt', bills: [1, 0, 0, 0, 0, 0, 0] }, /only \$1 — you owe \$4/);
+  fail(s, 'p1', { type: 'payDebt', bills: [0, 1, 1, 0, 0, 0, 0] }, /don't need to hand over that \$5 bill/);
+  fail(s, 'p1', { type: 'payDebt', bills: [0, 0, 0, 0, 0, 0, 3] }, /don't have that many \$500/);
+  fail(s, 'p1', { type: 'payDebt', bills: [4, 0, 0] }, /list of counts/);
+  const t = act1(s, 'p1', { type: 'payDebt', bills: [4, 0, 0, 0, 0, 0, 0] });
+  eq(cash(t, 'p1'), 1496); eq(cash(t, 'p2'), 1504); eq(t.phase, 'postRoll');
+  deq(P(t, 'p1').bills, [1, 5, 5, 6, 2, 2, 2]);
+  deq(evs(t, 'handover'), [{ type: 'handover', pid: 'p1', to: 'p2', amount: 4, bills: [4, 0, 0, 0, 0, 0, 0], change: [0, 0, 0, 0, 0, 0, 0] }]);
+  logged(t, 'Ann paid $4 rent to Ben for Pilsen.');
+  // a $5 bill gets $1 change back from the creditor's side (the bank makes change)
+  const u = act1(s, 'p1', { type: 'payDebt', bills: [0, 1, 0, 0, 0, 0, 0] });
+  deq(evs(u, 'handover')[0].change, [1, 0, 0, 0, 0, 0, 0]);
+  deq(P(u, 'p1').bills, [6, 4, 5, 6, 2, 2, 2]);
+  eq(E.billsTotal(P(u, 'p2').bills), 1504);
+});
+test('Manual paying: taxes, fines, card charges and "pay each player" all wait for a hand-over', () => {
+  let s = act1(dice(game(2), 1, 3), 'p1', roll);                        // Cook County Tax
+  eq(s.phase, 'debt'); eq(s.debt.creditor, null); eq(s.debt.amount, 200);
+  s = act1(s, 'p1', { type: 'payDebt' });
+  eq(cash(s, 'p1'), 1300); eq(s.phase, 'postRoll');
+  deq(evs(s, 'handover')[0].bills, [0, 0, 0, 0, 0, 2, 0]);             // two $100s, exact
+  let c = act1(dice(stack(game(3), 'chance', 'w15'), 3, 4), 'p1', roll);  // pay each player $50
+  eq(c.phase, 'debt'); eq(c.debt.creditor, 'many'); eq(c.debt.amount, 100);
+  c = act1(c, 'p1', { type: 'payDebt' });
+  eq(cash(c, 'p2'), 1550); eq(cash(c, 'p3'), 1550); eq(cash(c, 'p1'), 1400);
+  let j = act1(dice(jail(game(2), 'p1', 2), 1, 2), 'p1', roll);         // third failed jail roll -> $50 fine
+  eq(j.phase, 'debt'); eq(j.debt.amount, 50);
+  j = act1(j, 'p1', { type: 'payDebt' });
+  eq(P(j, 'p1').inJail, false); eq(pos(j, 'p1'), 13);
+});
+test('Manual paying: birthday money is handed over by each player in turn', () => {
+  let s = act1(dice(stack(at(game(3), 'p1', 10), 'chest', 'n9'), 3, 4), 'p1', roll);
+  eq(s.phase, 'debt'); eq(s.debt.pid, 'p2'); eq(s.debt.creditor, 'p1');
+  s = act1(s, 'p2', { type: 'payDebt' });
+  eq(s.phase, 'debt'); eq(s.debt.pid, 'p3');
+  s = act1(s, 'p3', { type: 'payDebt', bills: [0, 0, 1, 0, 0, 0, 0] });
+  eq(s.phase, 'postRoll'); eq(cash(s, 'p1'), 1520);
+});
+test('Paper money: the classic $1,500 wallet; every wallet always adds up to cash', () => {
+  const s = game(3);
+  s.players.forEach(p => deq(p.bills, [5, 5, 5, 6, 2, 2, 2]));
+  eq(E.billsTotal(s.players[0].bills), 1500);
+  const g = E.createGame({ players: [{ name: 'A' }, { name: 'B' }], seed: 1, startCash: 2000 });
+  deq(g.players[0].bills, E.billsFor(2000));
+  deq(E.billsFor(1789), [4, 1, 1, 1, 1, 2, 3]);
+  // buying is counted out of the wallet automatically, with change
+  let b = act(dice(game(2), 2, 3), 'p1', roll);                       // Union Station ($200)
+  b = act(b, 'p1', { type: 'buy' });
+  eq(cash(b, 'p1'), 1300); eq(E.billsTotal(P(b, 'p1').bills), 1300);
+  // an old save without bills gets a wallet from its cash
+  const old = clone(game(2)); delete old.players[0].bills; old.players[0].cash = 1234;
+  deq(E.walletOf(old.players[0]), E.billsFor(1234));
+  const r = E.applyAction(old, 'p1', { type: 'tidyBills' });
+  eq(r.ok, false);                                                    // already as few as can be
+  const r2 = E.applyAction(old, 'p2', { type: 'tidyBills' });
+  eq(r2.ok, true); deq(P(r2.state, 'p1').bills, E.billsFor(1234));
+});
+test('Paper money: pickBills hands over the fewest needed, never a spare bill', () => {
+  deq(E.pickBills([5, 5, 5, 6, 2, 2, 2], 4), [4, 0, 0, 0, 0, 0, 0]);
+  deq(E.pickBills([0, 0, 0, 0, 0, 0, 3], 4), [0, 0, 0, 0, 0, 0, 1]);
+  deq(E.pickBills([3, 0, 0, 0, 0, 1, 0], 4), [0, 0, 0, 0, 0, 1, 0]);
+  deq(E.pickBills([0, 0, 0, 3, 0, 0, 0], 50), [0, 0, 0, 3, 0, 0, 0]);
+  deq(E.pickBills([0, 0, 0, 0, 0, 0, 1], 600), null);
+  for (let k = 0; k < 400; k++) {
+    const have = E.DENOMS.map((d, i) => (k * 7 + i * 13) % (i === 6 ? 3 : 6));
+    const total = E.billsTotal(have);
+    if (!total) continue;
+    const amt = 1 + (k * 37) % total;
+    const g = E.pickBills(have, amt);
+    assert(g, 'pick for ' + amt);
+    eq(E.handProblem(have, g, amt), null);
+  }
+});
+test('Paper money: break a bill or tidy the wallet at any time; never changes cash', () => {
+  let s = game(2);
+  fail(s, 'p1', { type: 'breakBill', denom: 1 }, /\$1 bill can't be broken/);
+  fail(s, 'p1', { type: 'breakBill', denom: 7 }, /Choose a bill to break/);
+  let t = act1(s, 'p2', { type: 'breakBill', denom: 500 });          // off turn is fine
+  deq(P(t, 'p2').bills, [5, 5, 5, 6, 2, 7, 1]); eq(cash(t, 'p2'), 1500);
+  deq(evs(t, 'bills'), [{ type: 'bills', pid: 'p2', broke: 500 }]);
+  t = act1(t, 'p2', { type: 'breakBill', denom: 50 });
+  deq(P(t, 'p2').bills, [5, 5, 6, 8, 1, 7, 1]);
+  t = act1(t, 'p2', { type: 'tidyBills' });
+  deq(P(t, 'p2').bills, E.billsFor(1500)); eq(cash(t, 'p2'), 1500);
+  fail(t, 'p2', { type: 'tidyBills' }, /already as few/);
+  eq(t.turn, 0); eq(t.phase, 'preRoll');
+  const z = E.createGame({ players: [{ name: 'A' }, { name: 'B' }], seed: 1, startCash: 1 });
+  fail(z, 'p1', { type: 'breakBill', denom: 5 }, /don't have a \$5 bill/);
+  fail(bankruptSeat(game(3), 'p3'), 'p3', { type: 'tidyBills' }, /bankrupt/);
+});
+test('Dice skill: a hard throw leans high, a soft throw leans low, topspin brings doubles; a plain roll is unchanged', () => {
+  const N = 3000;
+  let hi = 0, lo = 0, plain = 0, top = 0, back = 0;
+  for (let k = 1; k <= N; k++) {
+    const base = E.createGame({ players: [{ name: 'A' }, { name: 'B' }], seed: k * 7919 });
+    const sum = a => { const r = E.applyAction(base, 'p1', a); return r.state.dice; };
+    const p = sum({ type: 'roll' }), h = sum({ type: 'roll', power: 1 }), l = sum({ type: 'roll', power: 0 });
+    deq(sum({ type: 'roll', power: 0.5, spin: 0 }), p);                 // neutral skill == fair roll, same RNG use
+    plain += p[0] + p[1]; hi += h[0] + h[1]; lo += l[0] + l[1];
+    const tp = sum({ type: 'roll', spin: 1 }), bk = sum({ type: 'roll', spin: -1 });
+    if (tp[0] === tp[1]) top++;
+    if (bk[0] === bk[1]) back++;
+  }
+  plain /= N; hi /= N; lo /= N;
+  assert(Math.abs(plain - 7) < 0.2, 'fair average ' + plain);
+  assert(hi > plain + 0.4 && hi < plain + 1.6, 'hard throw leans high but stays a gamble: ' + hi);
+  assert(lo < plain - 0.4 && lo > plain - 1.6, 'soft throw leans low: ' + lo);
+  assert(top / N > 0.2 && top / N < 0.3, 'topspin doubles ' + top / N);
+  assert(back / N < 0.16, 'backspin doubles ' + back / N);
+  const r = E.applyAction(game(2), 'p1', { type: 'roll', power: 'lots', spin: Infinity });
+  eq(r.ok, true); eq(evs(r.state, 'dice')[0].power, undefined);       // junk skill is ignored
+  const q = E.applyAction(game(2), 'p1', { type: 'roll', power: 9, spin: -3 });
+  eq(evs(q.state, 'dice')[0].power, 1); eq(evs(q.state, 'dice')[0].spin, -1);
+});
+
 test('Determinism: same seed + same actions -> identical states; inputs never change', () => {
   const a = walk(99, 600), b = walk(99, 600);
   eq(a.trail.length, b.trail.length);
@@ -1226,7 +1372,7 @@ test('Damaged saves (junk decks, cards, missing lots) are repaired by the next a
   d.decks.chance.i = 99;                                       // index past the end -> treated as exhausted
   const rd = E.applyAction(dice(d, 3, 4), 'p1', roll);
   assert(rd.ok, rd.error); fuzz.invariants(rd.state);
-  logged(rd.state, 'The Windy City deck was reshuffled.');
+  logged(rd.state, 'The Chance deck was reshuffled.');
 });
 test('Node: engine.js loads standalone via require() (server functions) and plays', () => {
   const file = path.join(__dirname, '..', 'js', 'engine.js');

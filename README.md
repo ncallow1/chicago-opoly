@@ -66,7 +66,7 @@ These are the classic rules. Nothing is changed unless a house rule is turned on
 - Landing on the Jail space by a normal move just means you're visiting.
 
 **Cards.**
-- Landing on **Windy City** or **Neighborhood** draws a card from that deck.
+- Landing on **Chance** or **Community Chest** draws a card from that deck.
 - Get Out of Jail Free cards can be kept, traded, or used. Once used, a card goes back to the bottom of its deck.
 
 **Taxes.** Cook County Tax costs $200 and the Parking Ticket costs $100. Both go to the bank. Free Parking does nothing.
@@ -106,12 +106,12 @@ Net worth = cash + property prices (half for mortgaged ones) + what was paid for
 |---|---|---|---|---|
 | 0 | GO | — | — | collect $200 |
 | 1 | Little Village | South Side (brown) | $60 | $2 |
-| 2 | Neighborhood card | — | — | — |
+| 2 | Community Chest card | — | — | — |
 | 3 | Pilsen | South Side (brown) | $60 | $4 |
 | 4 | Cook County Tax | — | — | pay $200 |
 | 5 | Union Station | Transit | $200 | $25+ |
 | 6 | Humboldt Park | Northwest Side (light blue) | $100 | $6 |
-| 7 | Windy City card | — | — | — |
+| 7 | Chance card | — | — | — |
 | 8 | Logan Square | Northwest Side (light blue) | $100 | $6 |
 | 9 | Wicker Park | Northwest Side (light blue) | $120 | $8 |
 | 10 | Jail / Just Visiting | — | — | — |
@@ -121,12 +121,12 @@ Net worth = cash + property prices (half for mortgaged ones) + what was paid for
 | 14 | Hyde Park | North Shore (pink) | $160 | $12 |
 | 15 | Red Line | Transit | $200 | $25+ |
 | 16 | Bucktown | North Side (orange) | $180 | $14 |
-| 17 | Neighborhood card | — | — | — |
+| 17 | Community Chest card | — | — | — |
 | 18 | Lakeview | North Side (orange) | $180 | $14 |
 | 19 | Wrigleyville | North Side (orange) | $200 | $16 |
 | 20 | Free Parking | — | — | — |
 | 21 | Old Town | Near North (red) | $220 | $18 |
-| 22 | Windy City card | — | — | — |
+| 22 | Chance card | — | — | — |
 | 23 | West Loop | Near North (red) | $220 | $18 |
 | 24 | River North | Near North (red) | $240 | $20 |
 | 25 | Blue Line | Transit | $200 | $25+ |
@@ -137,10 +137,10 @@ Net worth = cash + property prices (half for mortgaged ones) + what was paid for
 | 30 | Go To Jail | — | — | — |
 | 31 | Navy Pier | Downtown (green) | $300 | $26 |
 | 32 | Millennium Park | Downtown (green) | $300 | $26 |
-| 33 | Neighborhood card | — | — | — |
+| 33 | Community Chest card | — | — | — |
 | 34 | The Loop | Downtown (green) | $320 | $28 |
 | 35 | Metra | Transit | $200 | $25+ |
-| 36 | Windy City card | — | — | — |
+| 36 | Chance card | — | — | — |
 | 37 | Gold Coast | Gold Coast (dark blue) | $350 | $35 |
 | 38 | Parking Ticket | — | — | pay $100 |
 | 39 | Magnificent Mile | Gold Coast (dark blue) | $400 | $50 |

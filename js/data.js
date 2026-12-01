@@ -24,12 +24,12 @@
   var SPACES = [
     { i: 0,  type: 'go',      name: 'GO', short: 'GO' },
     { i: 1,  type: 'street',  name: 'Little Village', short: 'Little Village', group: 'brown', price: 60,  rent: [2, 10, 30, 90, 160, 250] },
-    { i: 2,  type: 'chest',   name: 'Neighborhood', short: 'Neighborhood' },
+    { i: 2,  type: 'chest',   name: 'Community Chest', short: 'Community Chest' },
     { i: 3,  type: 'street',  name: 'Pilsen', short: 'Pilsen', group: 'brown', price: 60,  rent: [4, 20, 60, 180, 320, 450] },
     { i: 4,  type: 'tax',     name: 'Cook County Tax', short: 'County Tax', amount: 200 },
     { i: 5,  type: 'rail',    name: 'Union Station', short: 'Union Station', group: 'rail', price: 200 },
     { i: 6,  type: 'street',  name: 'Humboldt Park', short: 'Humboldt Park', group: 'lblue', price: 100, rent: [6, 30, 90, 270, 400, 550] },
-    { i: 7,  type: 'chance',  name: 'Windy City', short: 'Windy City' },
+    { i: 7,  type: 'chance',  name: 'Chance', short: 'Chance' },
     { i: 8,  type: 'street',  name: 'Logan Square', short: 'Logan Square', group: 'lblue', price: 100, rent: [6, 30, 90, 270, 400, 550] },
     { i: 9,  type: 'street',  name: 'Wicker Park', short: 'Wicker Park', group: 'lblue', price: 120, rent: [8, 40, 100, 300, 450, 600] },
     { i: 10, type: 'jail',    name: 'Jail / Just Visiting', short: 'Jail' },
@@ -39,12 +39,12 @@
     { i: 14, type: 'street',  name: 'Hyde Park', short: 'Hyde Park', group: 'pink', price: 160, rent: [12, 60, 180, 500, 700, 900] },
     { i: 15, type: 'rail',    name: 'Red Line', short: 'Red Line', group: 'rail', price: 200 },
     { i: 16, type: 'street',  name: 'Bucktown', short: 'Bucktown', group: 'orange', price: 180, rent: [14, 70, 200, 550, 750, 950] },
-    { i: 17, type: 'chest',   name: 'Neighborhood', short: 'Neighborhood' },
+    { i: 17, type: 'chest',   name: 'Community Chest', short: 'Community Chest' },
     { i: 18, type: 'street',  name: 'Lakeview', short: 'Lakeview', group: 'orange', price: 180, rent: [14, 70, 200, 550, 750, 950] },
     { i: 19, type: 'street',  name: 'Wrigleyville', short: 'Wrigleyville', group: 'orange', price: 200, rent: [16, 80, 220, 600, 800, 1000] },
     { i: 20, type: 'parking', name: 'Free Parking', short: 'Free Parking' },
     { i: 21, type: 'street',  name: 'Old Town', short: 'Old Town', group: 'red', price: 220, rent: [18, 90, 250, 700, 875, 1050] },
-    { i: 22, type: 'chance',  name: 'Windy City', short: 'Windy City' },
+    { i: 22, type: 'chance',  name: 'Chance', short: 'Chance' },
     { i: 23, type: 'street',  name: 'West Loop', short: 'West Loop', group: 'red', price: 220, rent: [18, 90, 250, 700, 875, 1050] },
     { i: 24, type: 'street',  name: 'River North', short: 'River North', group: 'red', price: 240, rent: [20, 100, 300, 750, 925, 1100] },
     { i: 25, type: 'rail',    name: 'Blue Line', short: 'Blue Line', group: 'rail', price: 200 },
@@ -55,10 +55,10 @@
     { i: 30, type: 'gotojail', name: 'Go To Jail', short: 'Go To Jail' },
     { i: 31, type: 'street',  name: 'Navy Pier', short: 'Navy Pier', group: 'green', price: 300, rent: [26, 130, 390, 900, 1100, 1275] },
     { i: 32, type: 'street',  name: 'Millennium Park', short: 'Millennium Park', group: 'green', price: 300, rent: [26, 130, 390, 900, 1100, 1275] },
-    { i: 33, type: 'chest',   name: 'Neighborhood', short: 'Neighborhood' },
+    { i: 33, type: 'chest',   name: 'Community Chest', short: 'Community Chest' },
     { i: 34, type: 'street',  name: 'The Loop', short: 'The Loop', group: 'green', price: 320, rent: [28, 150, 450, 1000, 1200, 1400] },
     { i: 35, type: 'rail',    name: 'Metra', short: 'Metra', group: 'rail', price: 200 },
-    { i: 36, type: 'chance',  name: 'Windy City', short: 'Windy City' },
+    { i: 36, type: 'chance',  name: 'Chance', short: 'Chance' },
     { i: 37, type: 'street',  name: 'Gold Coast', short: 'Gold Coast', group: 'dblue', price: 350, rent: [35, 175, 500, 1100, 1300, 1500] },
     { i: 38, type: 'tax',     name: 'Parking Ticket', short: 'Parking Ticket', amount: 100 },
     { i: 39, type: 'street',  name: 'Magnificent Mile', short: 'Mag Mile', group: 'dblue', price: 400, rent: [50, 200, 600, 1400, 1700, 2000] }
@@ -78,51 +78,53 @@
     hotels: 12,
     mortgageInterest: 0.10,
     minPlayers: 2,
-    maxPlayers: 6
+    maxPlayers: 6,
+    bills: [1, 5, 10, 20, 50, 100, 500],        // paper money denominations, smallest first
+    startBills: [5, 5, 5, 6, 2, 2, 2]           // the classic $1,500 starting wallet, in the same order
   };
 
   // fx types: advance{to} | nearestRail | nearestUtil | money{amount} | jailFree |
   //           back{n} | jail | repairs{house,hotel} | payEach{amount} | collectEach{amount}
   var CARDS = {
     chance: [
-      { id: 'w1',  text: 'Catch the express bus. Advance to GO and collect $200.', fx: { type: 'advance', to: 0 } },
-      { id: 'w2',  text: 'Shopping spree! Advance to the Magnificent Mile.', fx: { type: 'advance', to: 39 } },
-      { id: 'w3',  text: 'Gallery night. Advance to River North. If you pass GO, collect $200.', fx: { type: 'advance', to: 24 } },
-      { id: 'w4',  text: 'Weekend brunch. Advance to Andersonville. If you pass GO, collect $200.', fx: { type: 'advance', to: 11 } },
-      { id: 'w5',  text: 'Hop on the nearest train line. If it is owned, pay the owner twice the fare. If not, you may buy it.', fx: { type: 'nearestRail' } },
-      { id: 'w6',  text: 'Hop on the nearest train line. If it is owned, pay the owner twice the fare. If not, you may buy it.', fx: { type: 'nearestRail' } },
-      { id: 'w7',  text: 'Power flicker on your block. Advance to the nearest utility. If it is owned, roll the dice and pay the owner 10 times the roll.', fx: { type: 'nearestUtil' } },
-      { id: 'w8',  text: 'Your vintage ballpark bobblehead sells online. Collect $50.', fx: { type: 'money', amount: 50 } },
-      { id: 'w9',  text: 'Your alderman owes you a favor. Get Out of Jail Free — keep this card until you need it.', fx: { type: 'jailFree' } },
-      { id: 'w10', text: 'You missed your stop. Go back 3 spaces.', fx: { type: 'back', n: 3 } },
-      { id: 'w11', text: 'Go directly to Jail. Do not pass GO, do not collect $200.', fx: { type: 'jail' } },
-      { id: 'w12', text: 'Pothole season! Pay $25 for each house and $100 for each hotel you own.', fx: { type: 'repairs', house: 25, hotel: 100 } },
-      { id: 'w13', text: 'Ticketed for parking in a bike lane. Pay $15.', fx: { type: 'money', amount: -15 } },
+      { id: 'w1',  text: 'Advance to GO. Collect $200.', fx: { type: 'advance', to: 0 } },
+      { id: 'w2',  text: 'Advance to Magnificent Mile.', fx: { type: 'advance', to: 39 } },
+      { id: 'w3',  text: 'Advance to River North. If you pass GO, collect $200.', fx: { type: 'advance', to: 24 } },
+      { id: 'w4',  text: 'Advance to Andersonville. If you pass GO, collect $200.', fx: { type: 'advance', to: 11 } },
+      { id: 'w5',  text: 'Advance to the nearest transit line. If it is unowned, you may buy it from the bank. If it is owned, pay the owner twice the rent.', fx: { type: 'nearestRail' } },
+      { id: 'w6',  text: 'Advance to the nearest transit line. If it is unowned, you may buy it from the bank. If it is owned, pay the owner twice the rent.', fx: { type: 'nearestRail' } },
+      { id: 'w7',  text: 'Advance to the nearest utility. If it is unowned, you may buy it from the bank. If it is owned, roll the dice and pay the owner 10 times the amount thrown.', fx: { type: 'nearestUtil' } },
+      { id: 'w8',  text: 'The bank pays you a dividend of $50.', fx: { type: 'money', amount: 50 } },
+      { id: 'w9',  text: 'Get Out of Jail Free. Keep this card until you need it, or trade it.', fx: { type: 'jailFree' } },
+      { id: 'w10', text: 'Go back 3 spaces.', fx: { type: 'back', n: 3 } },
+      { id: 'w11', text: 'Go to Jail. Go directly to Jail. Do not pass GO, do not collect $200.', fx: { type: 'jail' } },
+      { id: 'w12', text: 'Make general repairs on all your property. Pay $25 for each house and $100 for each hotel.', fx: { type: 'repairs', house: 25, hotel: 100 } },
+      { id: 'w13', text: 'Speeding fine. Pay $15.', fx: { type: 'money', amount: -15 } },
       { id: 'w14', text: 'Take a trip to Union Station. If you pass GO, collect $200.', fx: { type: 'advance', to: 5 } },
-      { id: 'w15', text: 'You were elected block club president. Pay each player $50.', fx: { type: 'payEach', amount: 50 } },
-      { id: 'w16', text: 'Your condo refinance comes through. Collect $150.', fx: { type: 'money', amount: 150 } }
+      { id: 'w15', text: 'You have been elected chairman of the board. Pay each player $50.', fx: { type: 'payEach', amount: 50 } },
+      { id: 'w16', text: 'Your building loan matures. Collect $150.', fx: { type: 'money', amount: 150 } }
     ],
     chest: [
       { id: 'n1',  text: 'Advance to GO. Collect $200.', fx: { type: 'advance', to: 0 } },
-      { id: 'n2',  text: 'City Hall billing error in your favor. Collect $200.', fx: { type: 'money', amount: 200 } },
-      { id: 'n3',  text: 'Urgent care visit. Pay $50.', fx: { type: 'money', amount: -50 } },
-      { id: 'n4',  text: 'You resold your summer festival pass. Collect $50.', fx: { type: 'money', amount: 50 } },
-      { id: 'n5',  text: 'Get Out of Jail Free — keep this card until you need it.', fx: { type: 'jailFree' } },
-      { id: 'n6',  text: 'Go directly to Jail. Do not pass GO, do not collect $200.', fx: { type: 'jail' } },
-      { id: 'n7',  text: 'Your holiday market stall pays off. Collect $100.', fx: { type: 'money', amount: 100 } },
-      { id: 'n8',  text: 'You won your property tax appeal. Collect $20.', fx: { type: 'money', amount: 20 } },
-      { id: 'n9',  text: 'It is your birthday! Collect $10 from every player.', fx: { type: 'collectEach', amount: 10 } },
-      { id: 'n10', text: 'Your life insurance policy matures. Collect $100.', fx: { type: 'money', amount: 100 } },
-      { id: 'n11', text: 'Pipes burst during the polar vortex. Pay $100.', fx: { type: 'money', amount: -100 } },
-      { id: 'n12', text: 'Pay school fees of $50.', fx: { type: 'money', amount: -50 } },
-      { id: 'n13', text: 'Weekend consulting gig downtown. Collect $25.', fx: { type: 'money', amount: 25 } },
-      { id: 'n14', text: 'Streets and Sanitation assessment. Pay $40 for each house and $115 for each hotel.', fx: { type: 'repairs', house: 40, hotel: 115 } },
-      { id: 'n15', text: 'Second place at the block party chili cook-off. Collect $10.', fx: { type: 'money', amount: 10 } },
-      { id: 'n16', text: 'You inherit your great-aunt\'s two-flat savings. Collect $100.', fx: { type: 'money', amount: 100 } }
+      { id: 'n2',  text: 'Bank error in your favor. Collect $200.', fx: { type: 'money', amount: 200 } },
+      { id: 'n3',  text: 'Doctor\'s fee. Pay $50.', fx: { type: 'money', amount: -50 } },
+      { id: 'n4',  text: 'From the sale of stock you get $50.', fx: { type: 'money', amount: 50 } },
+      { id: 'n5',  text: 'Get Out of Jail Free. Keep this card until you need it, or trade it.', fx: { type: 'jailFree' } },
+      { id: 'n6',  text: 'Go to Jail. Go directly to Jail. Do not pass GO, do not collect $200.', fx: { type: 'jail' } },
+      { id: 'n7',  text: 'Holiday fund matures. Collect $100.', fx: { type: 'money', amount: 100 } },
+      { id: 'n8',  text: 'Income tax refund. Collect $20.', fx: { type: 'money', amount: 20 } },
+      { id: 'n9',  text: 'It is your birthday. Collect $10 from every player.', fx: { type: 'collectEach', amount: 10 } },
+      { id: 'n10', text: 'Life insurance matures. Collect $100.', fx: { type: 'money', amount: 100 } },
+      { id: 'n11', text: 'Hospital fees. Pay $100.', fx: { type: 'money', amount: -100 } },
+      { id: 'n12', text: 'School fees. Pay $50.', fx: { type: 'money', amount: -50 } },
+      { id: 'n13', text: 'Receive a $25 consultancy fee.', fx: { type: 'money', amount: 25 } },
+      { id: 'n14', text: 'You are assessed for street repairs. Pay $40 for each house and $115 for each hotel.', fx: { type: 'repairs', house: 40, hotel: 115 } },
+      { id: 'n15', text: 'You won second prize in a beauty contest. Collect $10.', fx: { type: 'money', amount: 10 } },
+      { id: 'n16', text: 'You inherit $100.', fx: { type: 'money', amount: 100 } }
     ]
   };
 
-  var DECK_NAMES = { chance: 'Windy City', chest: 'Neighborhood' };
+  var DECK_NAMES = { chance: 'Chance', chest: 'Community Chest' };
 
   // Player tokens (UI draws them as original SVG pictograms) and seat colours.
   var TOKENS = [

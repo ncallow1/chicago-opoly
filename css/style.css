@@ -1460,6 +1460,44 @@ html[data-view="table"] .skyline { height: 23%; transform-origin: 50% 100%; tran
 .bill-v { flex: 1; text-align: center; }
 .bill-s { width: 9px; height: 9px; flex: none; opacity: .75; }
 .bill-s svg { width: 100%; height: 100%; }
+/* paper money in hand: stacks in the wallet card and on the hand-over panel */
+.bill.mini { position: absolute; left: calc(var(--k, 0) * 3px); top: calc(var(--k, 0) * -3px); width: 52px; height: 25px; font-size: 12px; padding: 0 4px;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .55), inset 0 0 0 2.5px rgba(12, 34, 51, .26), 0 0 0 1px rgba(12, 34, 51, .3), 0 2px 4px rgba(6, 26, 44, .22); }
+.bill.mini .bill-s { width: 7px; height: 7px; }
+.bstack { position: relative; display: inline-flex; align-items: flex-end; gap: 4px; padding: 10px 6px 4px 4px; border: 0; border-radius: 8px; background: transparent; color: inherit; }
+button.bstack { cursor: pointer; transition: transform .12s ease, background .12s ease; }
+button.bstack:hover:not(:disabled) { background: rgba(65, 182, 230, .16); transform: translateY(-2px); }
+button.bstack:active:not(:disabled) { transform: translateY(0); }
+button.bstack:focus-visible { outline: 2px solid var(--blue-deep); outline-offset: 1px; }
+.bstack-pile { position: relative; display: block; width: 60px; height: 25px; }
+.bstack-n { font: 600 13px/1 var(--font-d); font-variant-numeric: tabular-nums; opacity: .8; }
+.wallet-row { display: flex; flex-wrap: wrap; gap: 2px 4px; align-items: flex-end; min-height: 40px; }
+.wallet-row.tray { padding: 2px 6px; border-radius: 10px; background: #eef7fb; box-shadow: inset 0 0 0 1.5px rgba(12, 34, 51, .12); }
+.wallet-row.tray.empty { box-shadow: inset 0 0 0 1.5px rgba(12, 34, 51, .18); background: repeating-linear-gradient(135deg, #f4fafc 0 8px, #eaf4f8 8px 16px); }
+.wallet-empty { align-self: center; font-size: 13px; opacity: .65; padding: 0 4px; }
+.wallet-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.wallet-head { display: flex; align-items: center; gap: 8px; }
+.wallet-tot { font: 700 18px/1 var(--font-d); font-variant-numeric: tabular-nums; }
+.wallet-btns { margin-left: auto; display: flex; gap: 4px; }
+.btn.xs { min-height: 28px; padding: 0 8px; font-size: 12px; border-radius: 8px; }
+.wallet-hint { font-size: 12px; color: var(--muted); }
+/* the throw meter while the dice are held */
+.tmeter {
+  position: absolute; left: 50%; bottom: 22%; transform: translate(-50%, 6px); z-index: 3; display: grid; gap: 6px; padding: 8px 12px;
+  border-radius: 12px; background: rgba(12, 34, 51, .86); color: #fff; pointer-events: none; opacity: 0; transition: opacity .15s ease, transform .15s ease;
+  box-shadow: 0 8px 20px -8px rgba(4, 20, 36, .6);
+}
+.tmeter.on { opacity: 1; transform: translate(-50%, 0); }
+.tm-row { display: grid; grid-template-columns: 34px 120px 34px; align-items: center; gap: 6px; }
+.tm-l { font: 600 11px/1 var(--font-d); text-transform: uppercase; letter-spacing: .06em; opacity: .75; text-align: center; }
+.tm-bar, .tm-track { position: relative; height: 8px; border-radius: 999px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.tm-track { overflow: visible; }
+.tm-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: linear-gradient(90deg, #41B6E6, #f5c518 60%, #E4002B); }
+.tm-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: rgba(255, 255, 255, .4); }
+.tm-dot { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #41B6E6; transition: left .12s ease; }
+.tmeter.locked .tm-fill { background: #f5c518; }
+.tmeter.locked .tm-dot { box-shadow: 0 0 0 2px #f5c518; }
+@media (prefers-reduced-motion: reduce) { .tmeter { transition: none; } }
 /* a title deed on its way into someone's hand */
 .mdeed {
   display: flex; flex-direction: column; width: 70px; height: 92px; border-radius: 5px; overflow: hidden; background: #fffdf8;

@@ -1,4 +1,4 @@
-/* Windy City Tycoon — computer players (CHI.AI). One difficulty level.
+/* Chicago-opoly — computer players (CHI.AI). One difficulty level.
  *
  *   CHI.AI.decide(state, pid)             -> one legal action when Engine.whoMustAct(state) === pid, else null
  *   CHI.AI.decideIdle(state, pid)         -> same contract; conservative stand-in for an idle online human
@@ -832,6 +832,51 @@
     return exp < 30 && maxThreat(c) < 400;
   }
 
+  // ---------------------------------------------------------------- throwing the dice (power + spin)
+  // The engine lets a throw lean a little: power 0..1 pulls the total low or high (best of two at the
+  // extremes, about a third of the time), spin -1..1 makes doubles a little likelier or rarer. Exact
+  // distributions for a soft, plain and hard throw are worked out once; the bot picks the throw whose
+  // landing spots cost it least, with a small, state-seeded wobble so it isn't a perfect machine.
+  var THROWS = (function () {
+    var pulls = [0.12, 0.5, 0.88], out = [];
+    pulls.forEach(function (pw) {
+      var w = 0.35 * Math.abs(pw - 0.5) * 2, aim = 2 + 10 * pw, dist = [], t, a, b, c2, d;
+      for (t = 0; t <= 12; t++) dist[t] = 0;
+      for (a = 1; a <= 6; a++) for (b = 1; b <= 6; b++) {
+        dist[a + b] += (1 - w) / 36;
+        if (!w) continue;
+        for (c2 = 1; c2 <= 6; c2++) for (d = 1; d <= 6; d++) {
+          var keep = Math.abs(c2 + d - aim) < Math.abs(a + b - aim) ? c2 + d : a + b;
+          dist[keep] += w / 1296;
+        }
+      }
+      out.push({ power: pw, dist: dist });
+    });
+    return out;
+  })();
+  function spotCost(c, pos) {
+    var space = sp(pos % 40);
+    if (space.type === 'gotojail') return c.end.near ? 0 : 40;
+    return landCost(c, pos % 40);
+  }
+  function withThrow(c, a) {
+    if (!a || a.type !== 'roll') return a;
+    var s = c.s, me = c.me, from = me.inJail ? 10 : (me.pos | 0);
+    var wob = ((((s.seq | 0) * 2654435761) >>> 0) % 1000) / 1000;       // 0..1, fixed per state
+    var best = null;
+    THROWS.forEach(function (th) {
+      var cost = 0;
+      for (var t = 2; t <= 12; t++) cost += th.dist[t] * spotCost(c, from + t);
+      if (!best || cost < best.cost - 0.5) best = { power: th.power, cost: cost };
+    });
+    var power = Math.max(0, Math.min(1, best.power + (wob - 0.5) * 0.16));
+    var spin;
+    if (me.inJail) spin = 1;                                           // doubles walk out of jail
+    else if ((s.doublesCount | 0) >= 2) spin = -1;                     // a third double means jail
+    else spin = 0.4 + wob * 0.5;
+    return { type: 'roll', power: Math.round(power * 100) / 100, spin: Math.round(spin * 100) / 100 };
+  }
+
   function jailAction(c) {
     var me = c.me, hasCard = (me.jailCards || []).length > 0;
     if (wantsToLeaveJail(c)) {
@@ -844,7 +889,8 @@
     return { type: 'roll' };
   }
 
-  function think(c) {
+  function think(c) { return withThrow(c, think0(c)); }
+  function think0(c) {
     var s = c.s, m;
     if (s.trade) {
       if (s.trade.to === c.pid) return { type: 'respondTrade', accept: reviewTrade(s, s.trade, c.pid) };
@@ -881,7 +927,8 @@
     return amt > high ? { type: 'bid', amount: amt } : { type: 'pass' };
   }
 
-  function thinkIdle(c) {
+  function thinkIdle(c) { return withThrow(c, thinkIdle0(c)); }
+  function thinkIdle0(c) {
     var s = c.s;
     if (s.trade) {
       if (s.trade.to === c.pid) return { type: 'respondTrade', accept: false };
